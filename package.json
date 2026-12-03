@@ -1,0 +1,23 @@
+{
+  "name": "aperture",
+  "version": "0.1.1",
+  "private": true,
+  "description": "Native macOS chat with Cherry Studio AI Core",
+  "type": "module",
+  "scripts": {
+    "dev": "./script/build_and_run.sh",
+    "start": "/usr/bin/open dist/Aperture.app",
+    "build": "swift build -c release",
+    "package:mac": "./script/build_and_run.sh --package"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "@cherrystudio/ai-core": "2.5.3"
+  },
+  "optionalDependencies": {
+    "node-bin-darwin-arm64": "22.22.0",
+    "node-darwin-x64": "22.22.0"
+  }
+}
