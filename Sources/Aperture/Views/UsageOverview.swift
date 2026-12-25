@@ -14,7 +14,7 @@ struct UsageOverview: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .center) {
                 Text(language.text("用量概览", "Usage overview", "使用量の概要"))
-                    .font(.system(size: 16, weight: .semibold))
+                    .apertureFont(16, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 6)
                 periodPicker
@@ -45,7 +45,7 @@ struct UsageOverview: View {
             if totals.requests == 0 {
                 Text(loading ? language.text("正在读取本地记录…", "Loading local activity…", "端末の記録を読み込み中…")
                              : language.text("所选时段暂无请求。", "No requests in this period.", "この期間のリクエストはありません。"))
-                    .font(.system(size: 11))
+                    .apertureFont(11)
                     .foregroundStyle(Appearance.muted)
             } else {
                 requestStatus
@@ -59,7 +59,7 @@ struct UsageOverview: View {
                 let selected = range == period
                 Button { period = range } label: {
                     Text(range.title(in: language))
-                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .apertureFont(11, weight: selected ? .semibold : .medium)
                         .foregroundStyle(selected ? Appearance.ink : Appearance.muted)
                         .frame(minWidth: compact ? 36 : 41, minHeight: 24)
                         .background {
@@ -83,10 +83,10 @@ struct UsageOverview: View {
     private var headline: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(language.text("总 Token", "Total tokens", "合計トークン"))
-                .font(.system(size: 12, weight: .medium))
+                .apertureFont(12, weight: .medium)
                 .foregroundStyle(Appearance.muted)
             Text(number(totals.tokens))
-                .font(.system(size: compact ? 32 : 38, weight: .semibold))
+                .apertureFont(compact ? 32 : 38, weight: .semibold)
                 .tracking(-1.1)
                 .monospacedDigit()
                 .lineLimit(1)
@@ -120,7 +120,7 @@ struct UsageOverview: View {
             if totals.requests > 0 {
                 let coverage = "\(number(totals.reported))/\(number(totals.requests))"
                 Text(language.text("总 Token 覆盖 \(coverage) 次请求", "Token totals reported for \(coverage)", "合計トークン数の報告 \(coverage) 件"))
-                    .font(.system(size: 10))
+                    .apertureFont(10)
                     .foregroundStyle(Appearance.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -131,10 +131,10 @@ struct UsageOverview: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 Circle().fill(color).frame(width: 5, height: 5).accessibilityHidden(true)
-                Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(Appearance.muted)
+                Text(title).apertureFont(11, weight: .medium).foregroundStyle(Appearance.muted)
             }
             Text(number(count))
-                .font(.system(size: 17, weight: .semibold))
+                .apertureFont(17, weight: .semibold)
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
@@ -168,11 +168,11 @@ struct UsageOverview: View {
     }
 
     private func activityMetricValue(_ value: Int) -> some View {
-        Text(number(value)).font(.system(size: 15, weight: .semibold)).monospacedDigit().lineLimit(1)
+        Text(number(value)).apertureFont(15, weight: .semibold).monospacedDigit().lineLimit(1)
     }
 
     private func activityMetricLabel(_ title: String) -> some View {
-        Text(title).font(.system(size: 11)).foregroundStyle(Appearance.muted).lineLimit(1)
+        Text(title).apertureFont(11).foregroundStyle(Appearance.muted).lineLimit(1)
     }
 
     private var requestStatus: some View {
@@ -182,7 +182,7 @@ struct UsageOverview: View {
         return Text(language.text("完成 \(complete) · 停止 \(stopped) · 失败 \(failed)",
                                   "\(complete) completed · \(stopped) stopped · \(failed) failed",
                                   "完了 \(complete) · 停止 \(stopped) · 失敗 \(failed)"))
-            .font(.system(size: 11))
+            .apertureFont(11)
             .foregroundStyle(Appearance.muted)
             .fixedSize(horizontal: false, vertical: true)
     }

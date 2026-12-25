@@ -32,11 +32,11 @@ struct ActivityHeatmap: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text(language.text("活动热力图", "Activity heatmap", "アクティビティのヒートマップ"))
-                    .font(.system(size: 16, weight: .semibold))
+                    .apertureFont(16, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 6)
                 Text(language.text("最近 \(report.activity.count) 周", "Last \(report.activity.count) weeks", "過去 \(report.activity.count) 週間"))
-                    .font(.system(size: 11, weight: .medium))
+                    .apertureFont(11, weight: .medium)
                     .foregroundStyle(Appearance.muted)
             }
             grid
@@ -69,7 +69,7 @@ struct ActivityHeatmap: View {
                         .overlay(alignment: .leading) {
                             if let day = months[week] {
                                 Text(day.formatted(.dateTime.month(.abbreviated).locale(language.locale)))
-                                    .font(.system(size: 9, weight: .medium))
+                                    .apertureFont(9, weight: .medium)
                                     .fixedSize()
                                     .foregroundStyle(Appearance.muted)
                             }
@@ -80,7 +80,7 @@ struct ActivityHeatmap: View {
             ForEach(0..<7) { weekday in
                 HStack(spacing: gap) {
                     Text(weekday.isMultiple(of: 2) ? weekdayLabel(weekday) : "")
-                        .font(.system(size: 9, weight: .medium))
+                        .apertureFont(9, weight: .medium)
                         .foregroundStyle(Appearance.muted)
                         .frame(width: weekdayWidth, height: cellSize, alignment: .leading)
                         .accessibilityHidden(true)
@@ -155,7 +155,7 @@ struct ActivityHeatmap: View {
             }
             Text(language.text("多", "More", "多"))
         }
-        .font(.system(size: 9))
+        .apertureFont(9)
         .foregroundStyle(Appearance.muted)
         .fixedSize()
         .accessibilityHidden(true)
@@ -171,7 +171,7 @@ struct ActivityHeatmap: View {
         let details = [requests, tokens].compactMap { $0 }.joined(separator: " · ")
         let title = Text(date).fontWeight(.medium).foregroundColor(Appearance.ink)
         return Text("\(title)  ·  \(details)")
-            .font(.system(size: 11))
+            .apertureFont(11)
             .foregroundStyle(Appearance.muted)
             .fixedSize(horizontal: false, vertical: true)
     }

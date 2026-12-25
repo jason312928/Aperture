@@ -4,47 +4,67 @@ import SwiftUI
 struct ContentView: View {
     let chat: ChatStore
     let preferences: AppPreferences
+    let togglePrivacy: () -> Void
+    let moveConversation: (String) async throws -> Void
+    let editorDrafts: ConnectionEditorDrafts
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var sidebarOpen: Bool
     @State private var drawerOpen = false
+    @State private var searchRequested = false
     @State private var settingsPage: SettingsPage?
     @State private var profileOpen = false
     @State private var modelOpen = false
     @State private var attachment: Attachment?
+    @State private var panelTrigger: WorkspaceFocusTarget?
+    @State private var returnFocus: WorkspaceFocusTarget?
     @State private var focusRequest = 0
     @State private var bottomRequest = 0
-    @FocusState private var modelButtonFocused: Bool
+    @State private var threadFindRequest = 0
+    @State private var searchJump: MessageJump?
+    @State private var editing: ComposerEdit?
+    @State private var editJump: MessageJump?
 
-    init(chat: ChatStore, preferences: AppPreferences) {
+    init(chat: ChatStore, preferences: AppPreferences, editorDrafts: ConnectionEditorDrafts, togglePrivacy: @escaping () -> Void,
+         moveConversation: @escaping (String) async throws -> Void) {
         self.chat = chat
         self.preferences = preferences
+        self.editorDrafts = editorDrafts
+        self.togglePrivacy = togglePrivacy
+        self.moveConversation = moveConversation
         _sidebarOpen = State(initialValue: preferences.showSidebarOnLaunch)
     }
 
     private var language: AppLanguage { preferences.language }
 
     var body: some View {
+        let palette = InterfacePalette(style: preferences.style, dark: colorScheme == .dark)
         GeometryReader { geometry in
             let width = geometry.size.width
             let height = geometry.size.height
             let wide = width >= 760
-            let docked = wide && sidebarOpen
-            let historyWidth = min(320, max(230, width * 0.25))
+            let docked = wide && sidebarOpen && !chat.historyLoadFailed
+            let historyWidth = min(275, max(226, width * 0.232))
             let sidebarWidth = docked ? historyWidth : 0
-            let lane = min(810, max(0, width - sidebarWidth - (docked ? 112 : wide ? 72 : 32)))
-            let modal = drawerOpen || settingsPage != nil || profileOpen || attachment != nil
+            let paneWidth = width - sidebarWidth
+            let lane = min(776, max(0, paneWidth - (docked ? 102 : wide ? 72 : 32)))
+            let panelOpen = settingsPage != nil || profileOpen || attachment != nil
+            let modal = drawerOpen || panelOpen
 
             ZStack(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
-                    Appearance.canvas
-                    sidebarBackground(width: historyWidth, windowSize: geometry.size, visible: docked)
+                    palette.canvas.overlay(alignment: .topLeading) {
+                        sidebarBackground(width: historyWidth, windowSize: geometry.size, visible: docked)
+                    }
 
                     HStack(spacing: 0) {
-                        if wide {
-                            HistoryView(chat: chat, preferences: preferences, open: select,
-                                        openSettings: { showSettings() }, openProfile: showProfile)
+                        if wide && !chat.historyLoadFailed {
+                            HistoryView(chat: chat, preferences: preferences, searchRequested: $searchRequested,
+                                        open: select, openSettings: { showSettings(trigger: .settings) }, openProfile: { showProfile(trigger: .profile) },
+                                        closeSidebar: closeDockedSidebar, togglePrivacy: togglePrivacy, moveConversation: moveConversation,
+                                        drawer: false, active: docked && !panelOpen)
                                 .frame(width: historyWidth)
                                 .offset(x: docked ? 0 : -15)
                                 .animation(reduceMotion ? nil : Appearance.fade) { content in
@@ -53,67 +73,54 @@ struct ContentView: View {
                                 .frame(width: sidebarWidth, alignment: .trailing)
                                 .clipped()
                                 .allowsHitTesting(docked)
+                                .disabled(!docked)
                                 .accessibilityHidden(!docked)
                         }
                         VStack(spacing: 0) {
-                            topbar(docked: docked, visible: docked || drawerOpen, compact: width <= 480, width: width) {
-                                modelOpen = false
-                                if wide { sidebarOpen.toggle() } else {
-                                    if !drawerOpen { NSApp.keyWindow?.makeFirstResponder(nil) }
-                                    animate { drawerOpen.toggle() }
-                                }
-                            }
-                            .zIndex(2)
+                            WorkspaceToolbar(showSidebar: docked || chat.historyLoadFailed ? nil : { openSidebar(wide: wide) },
+                                             privateSpace: chat.isPrivate, lock: togglePrivacy)
+                                .zIndex(2)
 
-                            ConversationReader(
-                                history: chat.active, reply: chat.reply, waiting: chat.generatingID != nil,
-                                canRetry: chat.selection != nil, lane: lane, wide: wide, bottomRequest: bottomRequest,
-                                retry: { chat.retry() }, prompt: applyPrompt, preview: showAttachment,
-                                attachments: chat.local.attachments
-                            ) { jump in
-                                ComposerView(chat: chat, draftKey: chat.draftKey, focusRequest: focusRequest,
-                                             jump: jump, send: send, preview: showAttachment)
-                                    .frame(width: lane)
-                                    .padding(.top, 5)
-                                    .padding(.bottom, wide ? 27 : 19)
+                            if chat.historyLoadFailed {
+                                historyRecovery
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else {
+                                conversation(lane: lane, wide: wide, modal: modal)
+                                WorkspaceFooter(chat: chat, compact: paneWidth < 440, showContextUsage: preferences.showContextUsage, modelOpen: $modelOpen,
+                                                connect: { showSettings(.connections, trigger: .model) },
+                                                newConversation: { select(nil, nil) }, openWebSettings: { showSettings(.webSearch, trigger: .generation) },
+                                                newChatShortcut: preferences.shortcut(.newConversation).display)
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .foregroundStyle(Appearance.ink)
+                        .tint(palette.tint)
+                        .frame(width: paneWidth)
+                        .frame(maxHeight: .infinity)
                     }
+                    .frame(width: width, height: height, alignment: .leading)
                     .animation(reduceMotion ? nil : Appearance.slide, value: docked)
                 }
-                .compositingGroup()
                 .blur(radius: !reduceTransparency && (profileOpen || attachment?.kind == .image) ? 2.25 : 0)
                 .allowsHitTesting(!modal)
+                .disabled(modal)
+                .accessibilityElement(children: .contain)
                 .accessibilityHidden(modal)
 
-                if modelOpen && !modal {
-                    let left = docked ? historyWidth + 18 : 100
-                    let center = width <= 480 ? (139 + width - 78) / 2 : (left + width - 18) / 2
-                    let menuWidth = min(326, width - 24)
-                    let x = min(width - menuWidth - 12, max(12, center - menuWidth / 2))
-                    Color.clear.contentShape(Rectangle())
-                        .onTapGesture { closeModels() }
-                        .accessibilityHidden(true)
-                    ModelMenu(profiles: chat.profiles, selection: chat.selection, maxHeight: min(420, height - 69)) { selection in
-                        chat.chosen = selection
-                        closeModels()
-                    }
-                    .frame(width: menuWidth)
-                    .padding(.leading, x)
-                    .padding(.top, 52.5)
-                    .transition(Appearance.transition(y: -6, scale: 0.985, anchor: .top))
-                    .zIndex(3)
-                }
-
-                if drawerOpen && !wide {
+                if drawerOpen && !wide && !chat.historyLoadFailed {
                     PanelBackdrop { closeDrawer() }.transition(.opacity).zIndex(4)
-                    HistoryView(chat: chat, preferences: preferences, open: select,
-                                openSettings: { showSettings() }, openProfile: showProfile, close: closeDrawer)
+                        .allowsHitTesting(!panelOpen)
+                    HistoryView(chat: chat, preferences: preferences, searchRequested: $searchRequested,
+                                open: select, openSettings: { showSettings(trigger: .settings) }, openProfile: { showProfile(trigger: .profile) },
+                                closeSidebar: closeDrawer, togglePrivacy: togglePrivacy, moveConversation: moveConversation,
+                                drawer: true, active: !panelOpen)
+                        .disabled(panelOpen)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityHidden(panelOpen)
+                        .allowsHitTesting(!panelOpen)
                         .frame(width: min(315, width - 34))
                         .background {
                             UnevenRoundedRectangle(bottomTrailingRadius: 22, topTrailingRadius: 22)
-                                .fill(LinearGradient(colors: [Appearance.graphite, Color(hex: 0x414145), Color(hex: 0x4b4b50)],
+                                .fill(LinearGradient(colors: preferences.style.sidebarColors(dark: palette.dark, privateSpace: chat.isPrivate),
                                                      startPoint: .leading, endPoint: .trailing))
                                 .shadow(color: Color.black.opacity(0.13), radius: 25, y: 15)
                         }
@@ -122,17 +129,13 @@ struct ContentView: View {
                 }
 
                 if let settingsPage {
-                    PanelBackdrop { closeSettings() }.transition(.opacity).zIndex(6)
                     let atBottom = width <= 480
-                    let panelWidth = atBottom ? width : min(680, width - 32)
-                    SettingsView(chat: chat, preferences: preferences, initialPage: settingsPage,
-                                 selectedID: chat.selection?.profileId, compact: panelWidth < 580,
-                                 maxHeight: height - (atBottom ? 20 : 36), close: closeSettings)
+                    let panelWidth = atBottom ? width : min(825, width - 32)
+                    SettingsView(chat: chat.providerSource ?? chat, preferences: preferences, initialPage: settingsPage,
+                                 selectedID: chat.selection?.profileId, panelWidth: panelWidth,
+                                 viewport: geometry.size, atBottom: atBottom, editorDrafts: editorDrafts, close: closeSettings)
                         .id(settingsPage)
-                        .frame(width: panelWidth)
-                        .frame(width: width, height: height, alignment: atBottom ? .bottom : .center)
-                        .transition(Appearance.transition(y: atBottom ? 24 : 12, scale: atBottom ? 0.992 : 0.98,
-                                                          anchor: atBottom ? .bottom : UnitPoint(x: 0.5, y: 0.6)))
+                        .transition(.opacity)
                         .zIndex(7)
                 }
 
@@ -140,7 +143,7 @@ struct ContentView: View {
                     PanelBackdrop { closeProfile() }.transition(.opacity).zIndex(6)
                     let atBottom = width <= 480
                     let panelWidth = atBottom ? width : min(780, width - 32)
-                    let idealHeight: CGFloat = chat.usage.isEmpty ? 545 : 680
+                    let idealHeight: CGFloat = chat.hasUsage ? 680 : 545
                     ProfileView(chat: chat, preferences: preferences, width: panelWidth,
                                 height: min(idealHeight, height - (atBottom ? 20 : 36)), close: closeProfile)
                         .frame(width: panelWidth)
@@ -156,29 +159,96 @@ struct ContentView: View {
                         .zIndex(8)
                 }
             }
-            .onChange(of: wide) { _, wide in if wide { drawerOpen = false } }
+            .frame(width: width, height: height)
+            .clipped()
+            .onChange(of: wide) { _, wide in
+                modelOpen = false
+                if wide, drawerOpen { sidebarOpen = true; drawerOpen = false }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .apertureFindConversation)) { _ in
+                guard !panelOpen, !chat.historyLoadFailed else { return }
+                openSidebar(wide: wide)
+                searchRequested = true
+            }
         }
         .foregroundStyle(Appearance.ink)
-        .font(.system(size: 15))
-        .tint(Appearance.ink)
+        .font(preferences.style.typography(15))
+        .tint(preferences.style.accent == .aperture ? Appearance.ink : palette.accent)
+        .environment(\.apertureStyle, preferences.style)
+        .environment(\.aperturePrivate, chat.isPrivate)
+        .environment(\.apertureMathCache, chat.mathCache)
         .environment(\.apertureLanguage, language)
         .environment(\.locale, language.locale)
+        .environment(\.workspaceFocusReturn, returnFocus)
         .task { await chat.load() }
+        .onChange(of: chat.activeID) { _, _ in editing = nil; editJump = nil }
+        .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
+            preferences.refreshLanguage()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .apertureFindInConversation)) { _ in
+            if !presentationOpen && !drawerOpen && chat.active != nil { threadFindRequest += 1 }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .apertureQuoteSelection)) { _ in
+            if !presentationOpen && !drawerOpen && !chat.historyLoadFailed, let text = MessageClipboard.selectedText() {
+                chat.quote(text)
+                focusRequest += 1
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .apertureNewConversation)) { _ in
-            if settingsPage == nil && !profileOpen && attachment == nil { select(nil) }
+            if !presentationOpen && !chat.historyLoadFailed { select(nil, nil) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .apertureOpenSettings)) { _ in
-            if attachment == nil && settingsPage == nil { showSettings() }
+            if !presentationOpen && !chat.historyLoadFailed { showSettings() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .apertureOpenProfile)) { _ in
-            if attachment == nil && !profileOpen { showProfile() }
+            if !presentationOpen && !chat.historyLoadFailed { showProfile() }
         }
         .background { WindowEscapeHandler(handle: dismissPresentation).accessibilityHidden(true) }
     }
 
+    private var presentationOpen: Bool { settingsPage != nil || profileOpen || attachment != nil }
+
+    private var historyRecovery: some View {
+        VStack(spacing: 12) {
+            Text(language.text("无法读取本地历史", "Could not load local history", "ローカル履歴を読み込めませんでした"))
+                .apertureFont(22, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+            Text(language.text("原始数据仍保存在本地。恢复数据文件或其访问权限后，可以重试读取。",
+                               "Your original data is still on disk. Try again after restoring the data file or its access permissions.",
+                               "元のデータはディスクに残っています。データファイルまたはアクセス権を復元してから再試行できます。"))
+                .apertureFont(13)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(language.text("重试读取", "Retry loading", "読み込みを再試行")) {
+                Task { await chat.retryHistoryLoad() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(chat.loading)
+        }
+        .frame(maxWidth: 390)
+        .padding(.horizontal, 24)
+    }
+
+    private func conversation(lane: CGFloat, wide: Bool, modal: Bool) -> some View {
+        ConversationReader(
+            chat: chat, history: chat.active, usageRates: preferences.usageRates,
+            searchJump: searchJump, findRequest: threadFindRequest,
+            focusComposer: { focusRequest += 1 }, reply: chat.reply,
+            canRetry: chat.selection != nil && !chat.activeReplyIsUnsaved, lane: lane, wide: wide, bottomRequest: bottomRequest,
+            retry: { chat.retry() }, preview: showAttachment, attachments: chat.local.attachments,
+            editingID: editing?.message.id, editJump: editJump, edit: beginEditing
+        ) { jump in
+            ComposerView(chat: chat, draftKey: chat.draftKey, focusRequest: focusRequest,
+                         available: !modal && !chat.loading && chat.activeHistoryReady, sendKey: preferences.sendKey,
+                         restoreFocus: { focusRequest += 1 }, jump: jump, send: send, preview: showAttachment,
+                         editing: $editing, locateEdit: locateEdit, cancelEdit: closeEditor)
+        }
+    }
+
     private func dismissPresentation() -> Bool {
         if attachment != nil { closePreview() }
-        else if modelOpen { closeModels() }
+        else if modelOpen { modelOpen = false }
+        else if !presentationOpen && !drawerOpen && editing != nil { closeEditor() }
         else { return false }
         return true
     }
@@ -187,9 +257,11 @@ struct ContentView: View {
         .flatMap(NSImage.init(contentsOf:))
 
     private func sidebarBackground(width: CGFloat, windowSize: CGSize, visible: Bool) -> some View {
+        let fadeWidth = min(320, max(230, windowSize.width * 0.25))
         let tail = min(240, max(180, windowSize.width * 0.20))
-        return Appearance.graphite
-            .frame(width: reduceTransparency ? width : (width + tail) * 1.045, height: windowSize.height)
+        let colors = preferences.style.sidebarColors(dark: colorScheme == .dark, privateSpace: chat.isPrivate)
+        return colors[0]
+            .frame(width: reduceTransparency ? width : (fadeWidth + tail) * 1.045, height: windowSize.height)
             .mask {
                 if !reduceTransparency, let mask = Self.fadeMask {
                     Image(nsImage: mask).resizable()
@@ -201,146 +273,148 @@ struct ContentView: View {
             .accessibilityHidden(true)
     }
 
-    private func topbar(docked: Bool, visible: Bool, compact: Bool, width: CGFloat,
-                        toggle: @escaping () -> Void) -> some View {
-        HStack(spacing: compact ? 5 : 8) {
-            Button(action: toggle) {
-                Icon(.panelLeft, size: 18)
-                    .opacity(visible ? 1 : 0.72)
-                    .offset(x: visible ? 0 : -1)
-                    .animation(reduceMotion ? nil : Appearance.fade, value: visible)
-                    .frame(width: 34, height: 34)
+    private func openSidebar(wide: Bool) {
+        animate {
+            modelOpen = false
+            if wide { sidebarOpen = true }
+            else {
+                if !drawerOpen { NSApp.keyWindow?.makeFirstResponder(nil) }
+                drawerOpen = true
             }
-            .buttonStyle(ApertureButtonStyle(radius: 8))
-            .accessibilityLabel(visible ? language.text("收起侧栏", "Hide sidebar", "サイドバーを隠す") : language.text("展开侧栏", "Show sidebar", "サイドバーを表示"))
-            .help(visible ? language.text("收起侧栏", "Hide sidebar", "サイドバーを隠す") : language.text("展开侧栏", "Show sidebar", "サイドバーを表示"))
-            .frame(maxWidth: compact ? 34 : .infinity, alignment: .leading)
-
-            if chat.profiles.isEmpty {
-                Button { showSettings(.connections) } label: {
-                    HStack(spacing: 7) {
-                        Icon(.plug, size: 15)
-                        Text(language.text("连接 API", "Connect API", "API に接続"))
-                    }
-                    .font(.system(size: 13, weight: .medium))
-                    .padding(.horizontal, 13)
-                    .frame(height: 34)
-                }
-                .buttonStyle(ApertureButtonStyle(radius: 8))
-                .disabled(chat.loading)
-                .frame(maxWidth: compact ? .infinity : nil)
-            } else {
-                Button {
-                    if modelOpen { closeModels() } else { animate { modelOpen = true } }
-                } label: {
-                    HStack(spacing: 9) {
-                        Text(chat.selection?.model ?? language.text("选择模型", "Select model", "モデルを選択")).lineLimit(1)
-                        Icon(.chevronDown, size: 13).foregroundStyle(Appearance.muted)
-                            .rotationEffect(.degrees(modelOpen ? 180 : 0))
-                    }
-                    .font(.system(size: 13, weight: .medium))
-                    .padding(.horizontal, 11)
-                    .frame(height: 34)
-                }
-                .buttonStyle(ApertureButtonStyle(radius: 8))
-                .focusable()
-                .focused($modelButtonFocused)
-                .accessibilityLabel(chat.selection.map { language.text("选择模型，当前 \($0.model)", "Select model, current: \($0.model)",
-                    "モデルを選択（現在：\($0.model)）") } ?? language.text("选择模型", "Select model",
-                    "モデルを選択"))
-                .onKeyPress(keys: [.upArrow, .downArrow]) { _ in
-                    if chat.generatingID != nil { return .ignored }
-                    animate { modelOpen = true }
-                    return .handled
-                }
-                .disabled(chat.generatingID != nil)
-                .frame(maxWidth: compact ? .infinity : min(260, width * 0.45))
-            }
-
-            HStack(spacing: 5) {
-                if !docked && chat.active?.messages.isEmpty == false {
-                    IconButton(icon: .squarePen, label: language.text("新对话", "New conversation", "新規チャット"), width: compact ? 29 : 34) { select(nil) }
-                        .transition(Appearance.transition(scale: 0.85))
-                }
-                if !docked {
-                    IconButton(icon: .settings, label: language.text("设置", "Settings", "設定"), width: compact ? 29 : 34) { showSettings() }
-                        .transition(Appearance.transition(scale: 0.85))
-                }
-            }
-            .frame(minWidth: compact ? 63 : 34, maxWidth: compact ? 63 : .infinity, alignment: .trailing)
         }
-        .padding(.leading, docked ? 18 : 100)
-        .padding(.trailing, compact ? 10 : 18)
-        .frame(height: 55)
-        .background { WindowDragArea().accessibilityHidden(true) }
     }
 
     private func animate(_ action: () -> Void) {
         withAnimation(reduceMotion ? nil : Appearance.enter, action)
     }
 
-    private func select(_ id: String?) {
+    private func select(_ id: String?, _ jump: MessageJump?) {
         animate {
             chat.select(id)
+            searchJump = jump
             drawerOpen = false
             modelOpen = false
         }
-        focusRequest += 1
-    }
-
-    private func applyPrompt(_ prefix: String) {
-        chat.drafts.setText(prefix, for: chat.draftKey)
-        focusRequest += 1
+        if jump == nil { focusRequest += 1 }
     }
 
     private func send() {
-        if chat.generatingID != nil { return }
-        let key = chat.draftKey
-        let hasInput = !chat.drafts.text(for: key).trimmed.isEmpty || !chat.drafts.items(for: key).isEmpty
-        guard hasInput, !chat.loading, !chat.drafts.preparing(key) else { return }
-        if chat.selection == nil { showSettings(.connections); return }
-        withAnimation(reduceMotion ? nil : Appearance.enter) {
-            if chat.send() { bottomRequest += 1 }
+        guard !presentationOpen, !drawerOpen, !chat.isCompacting, !chat.activeReplyIsUnsaved else { return }
+        if let editing {
+            guard editing.conversationID == chat.activeID, chat.edit(editing.message.id, text: editing.text) else { return }
+            closeEditor()
+            bottomRequest += 1
+            return
         }
+        if chat.selection == nil {
+            let key = chat.draftKey
+            guard !chat.loading, !chat.drafts.preparing(key),
+                  !chat.drafts.text(for: key).trimmed.isEmpty || !chat.drafts.items(for: key).isEmpty else { return }
+            if chat.active == nil || chat.profiles.isEmpty { showSettings(.connections) }
+            else { modelOpen = true }
+            return
+        }
+        if chat.send() { bottomRequest += 1 }
     }
 
-    private func showSettings(_ page: SettingsPage = .general) {
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        animate { drawerOpen = false; modelOpen = false; profileOpen = false; settingsPage = page }
+    private func beginEditing(_ message: Message) {
+        guard let id = chat.activeID else { return }
+        editing = ComposerEdit(conversationID: id, message: message, text: message.content)
+        focusRequest += 1
+    }
+
+    private func closeEditor() {
+        editing = nil
+        editJump = nil
+        focusRequest += 1
+    }
+
+    private func locateEdit() {
+        if let editing { editJump = MessageJump(id: editing.message.id, term: "") }
+    }
+
+    private func showSettings(_ page: SettingsPage = .general, trigger: WorkspaceFocusTarget? = nil) {
+        beginPanel(trigger)
+        animate { modelOpen = false; settingsPage = page }
     }
 
     private func closeSettings() {
         animate { settingsPage = nil }
-        focusRequest += 1
+        restorePanelFocus()
     }
 
-    private func showProfile() {
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        animate { drawerOpen = false; modelOpen = false; settingsPage = nil; profileOpen = true }
+    private func showProfile(trigger: WorkspaceFocusTarget? = nil) {
+        beginPanel(trigger)
+        animate { modelOpen = false; profileOpen = true }
     }
 
     private func closeProfile() {
         animate { profileOpen = false }
+        restorePanelFocus()
+    }
+
+    private func closeDockedSidebar() {
+        animate { modelOpen = false; sidebarOpen = false }
         focusRequest += 1
     }
 
     private func closeDrawer() {
-        animate { drawerOpen = false }
+        animate { modelOpen = false; drawerOpen = false }
         focusRequest += 1
     }
 
-    private func closeModels() {
-        animate { modelOpen = false }
-        modelButtonFocused = true
-    }
-
     private func showAttachment(_ file: Attachment) {
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        animate { attachment = file }
+        beginPanel(.attachment(file.id))
+        animate { modelOpen = false; attachment = file }
     }
 
     private func closePreview() {
         animate { attachment = nil }
-        focusRequest += 1
+        restorePanelFocus()
+    }
+
+    private func beginPanel(_ trigger: WorkspaceFocusTarget?) {
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        panelTrigger = trigger
+        returnFocus = nil
+    }
+
+    private func restorePanelFocus() {
+        if let panelTrigger { returnFocus = panelTrigger }
+        else if !drawerOpen { focusRequest += 1 }
+        panelTrigger = nil
+    }
+}
+
+enum WorkspaceFocusTarget: Equatable {
+    case settings, profile, model, generation, attachment(String)
+}
+
+extension EnvironmentValues {
+    @Entry var workspaceFocusReturn: WorkspaceFocusTarget?
+}
+
+private struct WorkspaceFocusReturn: ViewModifier {
+    let target: WorkspaceFocusTarget
+    @Environment(\.workspaceFocusReturn) private var returnFocus
+    @FocusState private var focused: Bool
+    @AccessibilityFocusState private var accessibilityFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focusable()
+            .focused($focused)
+            .accessibilityFocused($accessibilityFocused)
+            .task(id: returnFocus) {
+                guard returnFocus == target else { return }
+                focused = true
+                accessibilityFocused = true
+            }
+    }
+}
+
+extension View {
+    func restoresWorkspaceFocus(to target: WorkspaceFocusTarget) -> some View {
+        modifier(WorkspaceFocusReturn(target: target))
     }
 }

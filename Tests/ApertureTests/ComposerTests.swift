@@ -5,6 +5,45 @@ import XCTest
 
 final class ComposerTests: XCTestCase {
     @MainActor
+    func testCopiedMessagePastesTextAndMultipleOriginalImages() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = AttachmentFiles(directory: folder)
+        try files.prepare()
+        let png = try bitmap(.png)
+        let jpeg = try bitmap(.jpeg)
+        let images = [try files.save(png, name: "截图.png", mediaType: "image/png"),
+                      try files.save(jpeg, name: "photo.jpg", mediaType: "image/jpeg")]
+
+        XCTAssertTrue(MessageClipboard.copy("图文消息\n第二行", images: images, files: files, to: pasteboard))
+        XCTAssertEqual(pasteboard.string(forType: .string), "图文消息\n第二行")
+
+        let text = makeInput()
+        text.input.replaceDraft(with: "前缀待替换后缀")
+        text.input.setSelectedRange(NSRange(location: 2, length: 3))
+        var pasted: [ClipboardImage] = []
+        text.input.onFiles = { inputs in
+            pasted = inputs.compactMap {
+                guard case .clipboardImage(let image) = $0 else { return nil }
+                return image
+            }
+        }
+        XCTAssertTrue(text.input.pasteAttachments(from: pasteboard))
+        XCTAssertEqual(text.input.string, "前缀图文消息\n第二行后缀")
+        XCTAssertEqual(pasted.map(\.name), images.map(\.name))
+        XCTAssertEqual(try pasted.map { try $0.prepare() }, [png, jpeg])
+
+        XCTAssertTrue(MessageClipboard.copy("", images: [images[0]], files: files, to: pasteboard))
+        XCTAssertNil(pasteboard.string(forType: .string))
+        XCTAssertTrue(text.input.pasteAttachments(from: pasteboard))
+        XCTAssertEqual(text.input.string, "前缀图文消息\n第二行后缀")
+        XCTAssertEqual(pasted.map(\.name), [images[0].name])
+        withExtendedLifetime(text.storage) {}
+    }
+
+    @MainActor
     func testMixedClipboardItemImportsImageOnceAndKeepsExistingDraft() async throws {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }

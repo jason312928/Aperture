@@ -22,7 +22,7 @@
 
 Bring your own model API connections to a native Mac workspace for reading documents and working through long conversations. Move sensitive chats into Private Space and unlock them with Touch ID.
 
-> This overview includes features in the development version. The **v0.1.1** download in GitHub Releases includes model connections, attachments, streaming replies, searchable history, and a usage overview.
+> [Build from the current `main` branch](#build-from-source) for Private Space, web search, and context compaction. The [v0.1.1 download](https://github.com/jason312928/Aperture/releases/tag/v0.1.1) supports model connections, attachments, streaming replies, history search, and a usage overview.
 
 ![Aperture conversation window with chat history, a text attachment, and a Markdown table](assets/screenshots/conversation.webp)
 

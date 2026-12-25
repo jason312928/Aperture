@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "./script/build_and_run.sh",
-    "start": "/usr/bin/open dist/Aperture.app",
+    "start": "/usr/bin/open dist/macOS.noindex/Aperture.app",
     "build": "swift build -c release",
     "package:mac": "./script/build_and_run.sh --package"
   },
@@ -14,7 +14,9 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "@cherrystudio/ai-core": "2.5.3"
+    "@cherrystudio/ai-core": "2.5.3",
+    "@cherrystudio/provider-registry": "0.8.2",
+    "htmlparser2": "12.0.0"
   },
   "optionalDependencies": {
     "node-bin-darwin-arm64": "22.22.0",

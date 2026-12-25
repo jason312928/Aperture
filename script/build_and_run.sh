@@ -3,7 +3,8 @@ set -euo pipefail
 
 cd "$(cd "$(dirname "$0")/.." && pwd)"
 root="$PWD"
-bundle="$root/dist/Aperture.app"
+output_directory="$root/dist/macOS.noindex"
+bundle="$output_directory/Aperture.app"
 binary="$bundle/Contents/MacOS/Aperture"
 bundle_id="local.aperture.chat"
 app_version="$(node -p 'require("./package.json").version')"
@@ -20,16 +21,20 @@ case "$(node -p 'process.arch')" in
   *) echo "Aperture supports Apple Silicon and Intel Macs." >&2; exit 1 ;;
 esac
 node_runtime="node_modules/$node_package/bin/node"
-if [[ ! -x "$node_runtime" || ! -f node_modules/@cherrystudio/ai-core/dist/index.mjs ]]; then
+if [[ ! -x "$node_runtime" || ! -f node_modules/@cherrystudio/ai-core/dist/index.mjs || ! -f node_modules/@cherrystudio/provider-registry/dist/index.mjs ]]; then
   npm ci --no-audit
 fi
 
 configuration=release
 if [[ "$mode" == --debug ]]; then configuration=debug; fi
-swift build -c "$configuration" --product Aperture
-build_dir="$(swift build -c "$configuration" --show-bin-path)"
+swift_args=(-c "$configuration")
+if [[ -n "${APERTURE_SWIFT_SCRATCH_PATH:-}" ]]; then
+  swift_args+=(--scratch-path "$APERTURE_SWIFT_SCRATCH_PATH")
+fi
+swift build "${swift_args[@]}" --product Aperture
+build_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
 
-mkdir -p dist
+mkdir -p "$output_directory"
 staging="$(mktemp -d "${TMPDIR:-/tmp}/aperture.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 staged="$staging/Aperture.app/Contents"
@@ -42,7 +47,7 @@ for resource_bundle in "$build_dir/"*.bundle; do
 done
 cp -X "$node_runtime" "$resources/AI/node"
 cp "node_modules/$node_package/LICENSE" "$resources/AI/Node-LICENSE.txt"
-cp server/providers.mjs server/worker.mjs "$resources/AI/server/"
+cp server/*.mjs "$resources/AI/server/"
 # Keep Node's package lookup inside the app bundle.
 printf '%s\n' '{"type":"module","private":true}' > "$resources/AI/package.json"
 rsync -a --exclude=/node-bin-darwin-arm64 --exclude=/node-darwin-x64 --exclude=/.bin --exclude=/.package-lock.json \

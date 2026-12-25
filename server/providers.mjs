@@ -1,29 +1,67 @@
-import { streamText } from '@cherrystudio/ai-core'
+import { chineseText } from './provider-errors.mjs'
+export { contextLimitError, providerError, retryableError } from './provider-errors.mjs'
 
 const isolatedFetch = (input, init) => fetch(input, { ...init, redirect: 'error' })
-const chineseText = chinese => chinese
+const protectedFields = new Set(['model', 'messages', 'input', 'contents', 'system', 'systemInstruction',
+  'system_instruction', 'instructions', 'stream', 'stream_options', 'tools', 'store', 'background',
+  'previous_response_id', 'conversation', '__proto__', 'constructor', 'prototype'])
 
-export function providerError(error, key = '', text = chineseText) {
-  if (error?.name === 'TimeoutError') return text('连接超时，请检查 API 地址或稍后重试。', 'Connection timed out. Check the API URL or try again.', '接続がタイムアウトしました。API URL を確認するか、もう一度お試しください。')
-  if (error?.statusCode === 401 || error?.statusCode === 403) return text('服务商拒绝了请求，请检查 API Key 和模型权限。', 'The provider rejected the request. Check the API key and model permissions.', 'プロバイダがリクエストを拒否しました。API キーとモデルの利用権限を確認してください。')
-  if (error?.statusCode === 429) return text('请求达到服务商的限额，请检查额度或稍后重试。', 'The provider request limit was reached. Check your quota or try again.', 'プロバイダのリクエスト上限に達しました。使用枠を確認するか、もう一度お試しください。')
-  if (error?.statusCode === 404) return text('服务商找不到该接口或模型，请检查 API URL 和模型 ID。', 'The provider could not find the endpoint or model. Check the API URL and model ID.', 'エンドポイントまたはモデルが見つかりません。API URL とモデル ID を確認してください。')
-  const detail = String(error?.message || text('请求失败，请检查 API 设置。', 'The request failed. Check API Connections.', 'リクエストに失敗しました。API 接続の設定を確認してください。'))
-  return (key ? detail.split(key).join('••••') : detail).slice(0, 450)
+function customFields(json) {
+  if (!json) return {}
+  const fields = JSON.parse(json)
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) throw new Error('Custom parameters must be a JSON object')
+  for (const key of Object.keys(fields)) {
+    if (protectedFields.has(key)) throw new Error('A reserved request field cannot be overridden')
+  }
+  return fields
 }
 
-export function prepareStream(profile, model, messages, signal, includeUsage = false, text = chineseText) {
+function quota(response) {
+  const read = name => {
+    const raw = response.headers.get(name)
+    if (raw === null || !/^\d+$/.test(raw)) return undefined
+    const value = Number(raw)
+    return Number.isSafeInteger(value) ? value : undefined
+  }
+  return {
+    remainingRequests: read('x-ratelimit-remaining-requests') ?? read('anthropic-ratelimit-requests-remaining'),
+    remainingTokens: read('x-ratelimit-remaining-tokens') ?? read('anthropic-ratelimit-tokens-remaining'),
+    statusCode: response.status
+  }
+}
+
+async function prepareStream(profile, model, messages, signal, includeUsage = false, text = chineseText, reasoning, generation, onResponse) {
   const { kind, baseURL, apiKey } = profile
   if (kind !== 'openai-compatible' && !apiKey) throw new Error(text('请先填写 API Key。', 'Enter an API key first.', 'API キーを入力してください。'))
-  const settings = { baseURL, apiKey, fetch: isolatedFetch }
+  const extras = customFields(generation?.customJSON)
+  const [{ streamText }, { compatibleNamespace, reasoningParameters }] = await Promise.all([
+    import('@cherrystudio/ai-core'), import('./model-settings.mjs')
+  ])
+  signal.throwIfAborted()
+  const hasExtras = Object.keys(extras).length > 0
+  const settings = { baseURL, apiKey, fetch: async (input, init) => {
+    let configured = init
+    if (hasExtras && init?.method?.toUpperCase() === 'POST' && typeof init.body === 'string') {
+      configured = { ...init, body: JSON.stringify({ ...JSON.parse(init.body), ...extras }) }
+    }
+    const response = await isolatedFetch(input, configured)
+    onResponse?.(quota(response))
+    return response
+  } }
   if (kind === 'openai-compatible') {
-    settings.name = 'aperture-compatible'
+    settings.name = compatibleNamespace
     settings.includeUsage = includeUsage
   }
 
   return streamText(kind, settings, {
     model,
     messages,
+    system: generation?.system || undefined,
+    temperature: generation?.temperature,
+    topP: generation?.topP,
+    maxOutputTokens: generation?.maxOutputTokens,
+    stopSequences: generation?.stopSequences,
+    ...reasoningParameters(profile, model, reasoning),
     abortSignal: signal,
     maxRetries: 0,
     onError: () => {}
@@ -93,15 +131,18 @@ export async function listModels(profile, cancellation, text = chineseText) {
       if (typeof rawID !== 'string') continue
       const id = (kind === 'google' ? rawID.replace(/^models\//, '') : rawID).trim()
       if (!id || id.length > 200) continue
-      const capabilities = new Set([...(models.get(id) ?? []), ...modelCapabilities(entry, kind)])
-      models.set(id, capabilities)
+      const previous = models.get(id)
+      const capabilities = new Set([...(previous?.capabilities ?? []), ...modelCapabilities(entry, kind)])
+      const contextWindow = [entry.inputTokenLimit, entry.max_input_tokens, entry.context_length, entry.context_window]
+        .find(value => Number.isSafeInteger(value) && value > 0) ?? previous?.contextWindow
+      models.set(id, { id, capabilities: [...capabilities], contextWindow })
     }
 
     if (kind === 'google' && data.nextPageToken) url.searchParams.set('pageToken', data.nextPageToken)
     else if (kind === 'anthropic' && data.has_more && data.last_id) url.searchParams.set('after_id', data.last_id)
     else break
   }
-  return [...models].map(([id, capabilities]) => ({ id, capabilities: [...capabilities] }))
+  return [...models.values()]
     .sort((a, b) => a.id.localeCompare(b.id))
 }
 
@@ -115,14 +156,62 @@ function tokenUsage(part, kind) {
   const reportedTotal = count(compatible ? usage.raw?.total_tokens : undefined)
   const totalTokens = reportedTotal ?? (inputTokens != null && outputTokens != null
     ? count(inputTokens + outputTokens) : undefined)
-  if (inputTokens == null && outputTokens == null && totalTokens == null) return undefined
-  return { inputTokens, outputTokens, totalTokens }
+  const cacheReadTokens = count(usage.raw?.prompt_tokens_details?.cached_tokens ?? usage.inputTokenDetails?.cacheReadTokens)
+  const cacheWriteTokens = count(usage.raw?.prompt_tokens_details?.cache_write_tokens ?? usage.inputTokenDetails?.cacheWriteTokens)
+  const reasoningTokens = count(usage.raw?.completion_tokens_details?.reasoning_tokens ?? usage.outputTokenDetails?.reasoningTokens)
+  const reportedCost = usage.raw?.cost
+  const costUSD = kind === 'openai-compatible' && typeof reportedCost === 'number' &&
+    Number.isFinite(reportedCost) && reportedCost >= 0 ? reportedCost : undefined
+  if ([inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, costUSD]
+    .every(value => value == null)) return undefined
+  return { inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, costUSD }
 }
 
-async function* generationEvents(profile, model, messages, signal, includeUsage, text) {
-  const result = await prepareStream(profile, model, messages, signal, includeUsage, text)
+async function* generationEvents(profile, model, messages, signal, includeUsage, text, reasoning, generation, onResponse) {
+  const result = await prepareStream(profile, model, messages, signal, includeUsage, text, reasoning, generation, onResponse)
+  let inThinkingBlock = false
+  let tagBuffer = ''
+
+  function splitTextEvents(value) {
+    if (profile.kind !== 'openai-compatible' || !value) return [{ type: 'text', value }]
+    tagBuffer += value
+    const events = []
+    while (tagBuffer) {
+      if (!inThinkingBlock) {
+        const start = tagBuffer.indexOf('<think>')
+        if (start >= 0) {
+          if (start > 0) events.push({ type: 'text', value: tagBuffer.slice(0, start) })
+          tagBuffer = tagBuffer.slice(start + 7)
+          inThinkingBlock = true
+          continue
+        }
+        const keep = ['<', '<t', '<th', '<thi', '<thin', '<think'].find(value => tagBuffer.endsWith(value))
+        const stable = keep ? tagBuffer.slice(0, -keep.length) : tagBuffer
+        if (stable) events.push({ type: 'text', value: stable })
+        tagBuffer = keep ?? ''
+        break
+      }
+
+      const end = tagBuffer.indexOf('</think>')
+      if (end >= 0) {
+        if (end > 0) events.push({ type: 'reasoning', value: tagBuffer.slice(0, end) })
+        tagBuffer = tagBuffer.slice(end + 8)
+        inThinkingBlock = false
+        continue
+      }
+      const keep = ['<', '</', '</t', '</th', '</thi', '</thin', '</think'].find(value => tagBuffer.endsWith(value))
+      const stable = keep ? tagBuffer.slice(0, -keep.length) : tagBuffer
+      if (stable) events.push({ type: 'reasoning', value: stable })
+      tagBuffer = keep ?? ''
+      break
+    }
+    return events
+  }
+
   for await (const part of result.fullStream) {
-    if (part.type === 'text-delta' && part.text) yield { type: 'text', value: part.text }
+    if (part.type === 'text-delta' && part.text) {
+      for (const event of splitTextEvents(part.text)) if (event.value) yield event
+    }
     if (part.type === 'reasoning-delta' && part.text) yield { type: 'reasoning', value: part.text }
     if (part.type === 'error') throw part.error
     if (part.type === 'abort') signal.throwIfAborted()
@@ -132,14 +221,15 @@ async function* generationEvents(profile, model, messages, signal, includeUsage,
       if (part.finishReason === 'error') throw new Error(text('模型未能完成回复。', 'The model could not finish its reply.', 'モデルが回答を最後まで生成できませんでした。'))
     }
   }
+  if (tagBuffer) yield { type: inThinkingBlock ? 'reasoning' : 'text', value: tagBuffer }
   signal.throwIfAborted()
 }
 
-export async function* streamEvents(profile, model, messages, signal, trackUsage = false, text = chineseText) {
+export async function* streamEvents(profile, model, messages, signal, trackUsage = false, text = chineseText, reasoning, generation, onResponse) {
   const includeUsage = trackUsage && profile.kind === 'openai-compatible'
   let emitted = false
   try {
-    for await (const event of generationEvents(profile, model, messages, signal, includeUsage, text)) {
+    for await (const event of generationEvents(profile, model, messages, signal, includeUsage, text, reasoning, generation, onResponse)) {
       emitted = true
       yield event
     }
@@ -148,6 +238,6 @@ export async function* streamEvents(profile, model, messages, signal, trackUsage
     const detail = error?.responseBody ?? error?.message ?? ''
     if (!includeUsage || emitted || signal.aborted || ![400, 422].includes(error?.statusCode) ||
         !/stream_options|include_usage/i.test(detail)) throw error
-    yield* generationEvents(profile, model, messages, signal, false, text)
+    yield* generationEvents(profile, model, messages, signal, false, text, reasoning, generation, onResponse)
   }
 }

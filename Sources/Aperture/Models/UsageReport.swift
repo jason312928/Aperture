@@ -4,6 +4,10 @@ struct TokenUsage: Codable, Equatable, Sendable {
     let inputTokens: Int?
     let outputTokens: Int?
     let totalTokens: Int?
+    var cacheReadTokens: Int? = nil
+    var cacheWriteTokens: Int? = nil
+    var reasoningTokens: Int? = nil
+    var costUSD: Double? = nil
 }
 
 struct UsageRecord: Codable, Identifiable, Equatable, Sendable {
@@ -13,6 +17,9 @@ struct UsageRecord: Codable, Identifiable, Equatable, Sendable {
     let model: String
     let status: Message.Status
     let tokens: TokenUsage?
+    var profileID: String? = nil
+    var purpose: UsagePurpose? = nil
+    var metrics: UsageMetrics? = nil
 }
 
 struct UsageReport {

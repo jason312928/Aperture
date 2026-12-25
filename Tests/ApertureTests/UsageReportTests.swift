@@ -3,6 +3,32 @@ import XCTest
 @testable import Aperture
 
 final class UsageReportTests: XCTestCase {
+    func testUsageRangeIncludesLowerBoundAcrossBackfillWritesAndReopen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let begin = Date(timeIntervalSince1970: 2_000)
+        let end = begin.addingTimeInterval(60)
+        let range = begin..<end
+        func record(_ id: String, at date: Date) -> UsageRecord {
+            UsageRecord(id: id, date: date, provider: .compatible, model: "fixture", status: .complete, tokens: nil)
+        }
+        let writer = LocalStore(directory: directory)
+        let first = record("first", at: begin)
+        try await writer.record(record("outside", at: end))
+        try await writer.record(first)
+        let store = LocalStore(directory: directory)
+        let initial = try await store.usageRecords(in: range)
+        XCTAssertEqual(initial, [first])
+        let second = record("second", at: begin.addingTimeInterval(30))
+        try await store.record(second)
+        try await store.record(second)
+        let reopened = LocalStore(directory: directory)
+        let results = try await reopened.usageRecords(in: range)
+        XCTAssertEqual(results, [first, second])
+        let detail = try await reopened.usageRecord(second.id)
+        XCTAssertEqual(detail, second)
+    }
+
     func testReportKeepsMissingTokenFieldsAndRealZerosDistinct() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
@@ -59,22 +85,60 @@ final class UsageReportTests: XCTestCase {
         XCTAssertEqual(snapshot.usage, [firstRecord, retry])
     }
 
-    @MainActor func testPreferencesPersistAndKeepOriginalDefaults() {
+    func testContextUsesReportedInputOnlyForTheSelectedModel() {
+        let profile = Selection(profileId: "connection", model: "reasoning-model")
+        let other = Selection(profileId: "connection", model: "another-model")
+        let files = AttachmentFiles(directory: FileManager.default.temporaryDirectory)
+        let image = Attachment(id: "file", name: "photo.png", size: 8_000, kind: .image, mediaType: "image/png")
+        let history = [
+            Message(id: "user", role: .user, content: "test", attachments: [image]),
+            Message(id: "answer", role: .assistant, content: "Okay", reasoning: "hidden",
+                    contextInput: ContextInput(selection: profile, tokens: 1000))
+        ]
+
+        let calibrated = ContextUsage.history(history, selection: profile, files: files)
+        XCTAssertEqual(calibrated.tokens, 1005)
+        XCTAssertTrue(calibrated.isEstimated)
+        XCTAssertFalse(calibrated.excludedAttachments)
+
+        let estimated = ContextUsage.history(history, selection: other, files: files)
+        XCTAssertEqual(estimated.tokens, 10)
+        XCTAssertTrue(estimated.excludedAttachments)
+    }
+
+    @MainActor func testPreferencesDefaultToAutomaticLanguageAndPersistEdits() {
         let suite = "ApertureTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let preferences = AppPreferences(defaults: defaults)
-        XCTAssertEqual(preferences.language, .chinese)
+        XCTAssertEqual(preferences.languageOption, .automatic)
+        XCTAssertEqual(preferences.language, AppLanguage.detect(Locale.preferredLanguages))
+        XCTAssertEqual(AppLanguage.detect(["fr-FR", "ja-JP", "en-US"]), .japanese)
+        XCTAssertEqual(AppLanguage.detect(["zh-Hant-TW", "en-US"]), .chinese)
+        XCTAssertEqual(AppLanguage.detect(["de-DE"]), .english)
+        XCTAssertFalse(preferences.showContextUsage)
+        XCTAssertEqual(preferences.style, InterfaceStyle())
         XCTAssertEqual(preferences.theme, .light)
         XCTAssertTrue(preferences.showSidebarOnLaunch)
-        preferences.language = .japanese
+        preferences.languageOption = .japanese
+        preferences.showContextUsage = true
+        preferences.style.accent = .orange
+        preferences.style.font = .serif
+        preferences.style.textSize = .large
+        preferences.style.background["light"] = 0xf7f4ee
+        preferences.style.foreground["dark"] = 0xf2ead9
         preferences.theme = .system
         preferences.showSidebarOnLaunch = false
         preferences.displayName = " Lin "
 
         let reopened = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reopened.languageOption, .japanese)
         XCTAssertEqual(reopened.language, .japanese)
+        XCTAssertTrue(reopened.showContextUsage)
+        XCTAssertEqual(reopened.style, preferences.style)
+        XCTAssertEqual(reopened.style.backgroundHex(dark: true), 0x202023)
+        XCTAssertEqual(reopened.style.foregroundHex(dark: false), 0x171719)
         XCTAssertEqual(reopened.language.text("设置", "Settings", "設定"), "設定")
         XCTAssertEqual(reopened.theme, .system)
         XCTAssertFalse(reopened.showSidebarOnLaunch)

@@ -35,6 +35,9 @@ struct Profile: Codable, Identifiable, Equatable, Sendable {
     var models: [String]
     var hasKey: Bool
     var modelCapabilities: [String: Set<ModelCapability>]? = nil
+    var modelContextWindows: [String: Int]? = nil
+    var requireTouchID: Bool? = nil
+    var hasLegacyBiometricKey: Bool? = nil
 }
 
 struct ProfileDraft: Equatable, Sendable {
@@ -46,6 +49,8 @@ struct ProfileDraft: Equatable, Sendable {
     var name = "自定义连接"
     var models: [String] = []
     var modelCapabilities: [String: Set<ModelCapability>] = [:]
+    var modelContextWindows: [String: Int] = [:]
+    var requireTouchID = false
 }
 
 enum ModelIDs {
@@ -96,7 +101,7 @@ struct Message: Codable, Identifiable, Equatable, Sendable {
     enum Role: String, Codable, Sendable { case user, assistant }
     enum Status: String, Codable, Sendable { case complete, stopped, error }
 
-    let id: String
+    var id: String
     let role: Role
     var content: String
     var attachments: [Attachment]?
@@ -104,6 +109,22 @@ struct Message: Codable, Identifiable, Equatable, Sendable {
     var model: String?
     var status: Status?
     var error: String?
+    var contextInput: ContextInput? = nil
+    var sources: [WebSource]? = nil
+    var rating: ReplyRating? = nil
+    var otherVersions: [Message]? = nil
+    var selectedVersion: Int? = nil
+    var excludedFromContext: Bool? = nil
+    var sentAt: Date? = nil
+    var replyElapsed: Double? = nil
+    var usageRecordID: String? = nil
+    var edits: MessageEdits? = nil
+}
+
+struct MessageEdits: Codable, Equatable, Sendable {
+    var selected: Int
+    // Each alternative starts with the edited user message and ends at that branch's latest reply.
+    var alternatives: [[Message]]
 }
 
 struct Conversation: Codable, Identifiable, Equatable, Sendable {
@@ -112,6 +133,13 @@ struct Conversation: Codable, Identifiable, Equatable, Sendable {
     var updatedAt: Int64
     var selection: Selection?
     var messages: [Message]
+    var unreadReplyID: String? = nil
+    var reasoningSelection: ReasoningSelection? = nil
+    var organization: ConversationOrganization? = nil
+    var generationOptions: GenerationOptions? = nil
+    var contextSummary: ContextSummary? = nil
+    var searchEnabled: Bool? = nil
+    var queued: [QueuedMessage]? = nil
 
     var date: Date { Date(timeIntervalSince1970: Double(updatedAt) / 1000) }
 }

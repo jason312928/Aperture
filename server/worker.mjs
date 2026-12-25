@@ -1,11 +1,9 @@
-import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { Console } from 'node:console'
+import { contextLimitError, providerError, retryableError } from './provider-errors.mjs'
+import { readRequests } from './worker-input.mjs'
 
 globalThis.console = new Console({ stdout: process.stderr, stderr: process.stderr })
-const { listModels, providerError, streamEvents } = await import('./providers.mjs')
-
-const input = createInterface({ input: process.stdin, crlfDelay: Infinity })
 const jobs = new Map()
 
 async function send(id, type, payload = {}) {
@@ -21,32 +19,75 @@ function modelMessages(messages) {
       role,
       content: parts.map(({ type, text, data, mediaType, filename }) => {
         if (type === 'text') return { type, text }
-        const bytes = Buffer.from(data, 'base64')
+        const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data, 'base64')
         return type === 'image' ? { type, image: bytes, mediaType } : { type, data: bytes, mediaType, filename }
       })
     }
   })
 }
 
-async function run({ id, operation, profile, model, messages, language }, controller) {
+async function run({ id, operation, profile, model, messages, language, reasoning, options }, controller) {
   const text = (chinese, english, japanese) => {
     if (language === 'en') return english
     if (language === 'ja') return japanese
     return chinese
   }
-  const timeout = AbortSignal.timeout(operation === 'verify' ? 25_000 : 300_000)
+  const timeout = AbortSignal.timeout(['verify', 'countTokens'].includes(operation) ? 25_000 : 300_000)
   const signal = AbortSignal.any([controller.signal, timeout])
+  let telemetry
   try {
+    if (operation === 'modelSettings') {
+      const { modelSettings } = await import('./model-settings.mjs')
+      signal.throwIfAborted()
+      await send(id, 'done', { modelSettings: modelSettings(profile, model) })
+      return
+    }
     if (operation === 'models') {
+      const { listModels } = await import('./providers.mjs')
+      signal.throwIfAborted()
       const models = await listModels(profile, controller.signal, text)
       await send(id, 'done', { models })
+      return
+    }
+    if (operation === 'countTokens') {
+      const { countTokens } = await import('./token-count.mjs')
+      signal.throwIfAborted()
+      const count = await countTokens(profile, model, messages, options?.generation?.system, signal)
+      await send(id, 'done', { count })
       return
     }
     if (operation !== 'verify' && operation !== 'chat') throw new Error(text('无法识别的 AI Core 请求。', 'Unrecognized AI Core request.', 'AI Core で未対応のリクエストです。'))
     const verifying = operation === 'verify'
     const history = verifying ? [{ role: 'user', content: 'Reply with only OK.' }] : modelMessages(messages)
+    let sources = options?.priorSources ?? []
+    if (options?.search && !sources.length) {
+      await send(id, 'searching')
+      const last = messages.findLast(message => message.role === 'user')
+      const prompt = last?.content ?? (last?.parts ?? []).find(part => part.type === 'text')?.text ?? ''
+      try {
+        const { collectSources } = await import('./web-search.mjs')
+        signal.throwIfAborted()
+        sources = await collectSources(options.search, prompt, signal)
+      } catch (error) {
+        signal.throwIfAborted()
+        throw new Error(text('没有取得可读取的网页。请检查链接或搜索服务设置。',
+          'No readable web sources were returned. Check the link or search settings.',
+          '読み取れるウェブソースがありません。リンクや検索設定を確認してください。'))
+      }
+      await send(id, 'sources', { sources })
+    }
+    if (sources.length) {
+      const { sourceInstructions } = await import('./web-search.mjs')
+      history.push({ role: 'user', content: sourceInstructions(sources) })
+    }
+    if (options?.continuation) {
+      history.push({ role: 'assistant', content: options.continuation },
+        { role: 'user', content: 'Continue your interrupted answer exactly where it ended. Output only the continuation, without repeating the text already shown.' })
+    }
+    const { streamEvents } = await import('./providers.mjs')
+    signal.throwIfAborted()
     let hasText = false
-    for await (const event of streamEvents(profile, model, history, signal, !verifying, text)) {
+    for await (const event of streamEvents(profile, model, history, signal, !verifying, text, reasoning, options?.generation, details => { telemetry = details })) {
       if (event.type === 'text' && event.value.trim()) hasText = true
       if (verifying && hasText) break
       if (!verifying) await send(id, event.type, { value: event.value, usage: event.usage })
@@ -54,6 +95,7 @@ async function run({ id, operation, profile, model, messages, language }, contro
     if (!hasText) throw new Error(verifying
       ? text('模型已连接，但没有返回文本。请检查模型 ID。', 'Connected, but the model returned no text. Check the model ID.', '接続できましたが、モデルからテキストが返されませんでした。モデル ID を確認してください。')
       : text('模型没有返回文本。请检查模型 ID，或重试。', 'The model returned no text. Check the model ID or try again.', 'モデルからテキストが返されませんでした。モデル ID を確認するか、もう一度お試しください。'))
+    if (telemetry && !verifying) await send(id, 'telemetry', { telemetry })
     await send(id, 'done')
   } catch (error) {
     if (controller.signal.aborted) return
@@ -64,15 +106,15 @@ async function run({ id, operation, profile, model, messages, language }, contro
         'The provider rejected the request. Check whether the model supports images or PDFs.', 'プロバイダがリクエストを拒否しました。モデルが画像や PDF に対応しているか確認してください。')
       detail = `${prefix} ${detail}`.slice(0, 450)
     }
-    await send(id, 'error', { value: detail })
+    if (telemetry) await send(id, 'telemetry', { telemetry })
+    await send(id, 'error', { value: detail, retryable: retryableError(error), contextLimit: contextLimitError(error) })
   } finally {
     controller.abort()
     jobs.delete(id)
   }
 }
 
-input.on('line', (line) => {
-  const request = JSON.parse(line)
+readRequests(process.stdin, request => {
   if (request.operation === 'cancel') {
     jobs.get(request.id)?.abort()
     return
@@ -80,8 +122,7 @@ input.on('line', (line) => {
   const controller = new AbortController()
   jobs.set(request.id, controller)
   void run(request, controller)
-})
-input.on('close', () => {
+}).catch(() => { process.exitCode = 1 }).finally(() => {
   for (const controller of jobs.values()) controller.abort()
-  process.exit(0)
+  process.stdin.destroy()
 })

@@ -2,7 +2,7 @@ import SwiftUI
 
 // The existing Lucide icons, expressed as native SwiftUI paths.
 enum Glyph {
-    case arrowDown, arrowUp, panelLeft, plug, settings, square, squarePen, chevronDown, chevronLeft, chevronRight, ellipsis, pencil, search, trash2, x, bookOpen, check, copy, lightbulb, rotateCcw, eye, eyeOff, fileText
+    case arrowDown, arrowUp, panelLeft, plug, settings, square, squarePen, chevronDown, chevronLeft, chevronRight, ellipsis, pencil, search, trash2, x, bookOpen, check, copy, lightbulb, rotateCcw, eye, eyeOff, fileText, paperclip
 
     var path: Path {
         var path = Path()
@@ -164,6 +164,18 @@ enum Glyph {
             path.closeSubpath()
             path.move(to: CGPoint(x: 15, y: 5))
             path.addLine(to: CGPoint(x: 19, y: 9))
+        case .paperclip:
+            path.move(to: CGPoint(x: 21.44, y: 11.05))
+            path.addLine(to: CGPoint(x: 12.25, y: 20.24))
+            path.addCurve(to: CGPoint(x: 3.76, y: 20.24), control1: CGPoint(x: 9.90, y: 22.58), control2: CGPoint(x: 6.10, y: 22.58))
+            path.addCurve(to: CGPoint(x: 3.76, y: 11.75), control1: CGPoint(x: 1.42, y: 17.90), control2: CGPoint(x: 1.42, y: 14.09))
+            path.addLine(to: CGPoint(x: 12.96, y: 2.56))
+            path.addCurve(to: CGPoint(x: 18.62, y: 2.56), control1: CGPoint(x: 14.52, y: 1), control2: CGPoint(x: 17.06, y: 1))
+            path.addCurve(to: CGPoint(x: 18.62, y: 8.22), control1: CGPoint(x: 20.18, y: 4.12), control2: CGPoint(x: 20.18, y: 6.66))
+            path.addLine(to: CGPoint(x: 9.42, y: 17.41))
+            path.addCurve(to: CGPoint(x: 6.59, y: 17.41), control1: CGPoint(x: 8.64, y: 18.19), control2: CGPoint(x: 7.37, y: 18.19))
+            path.addCurve(to: CGPoint(x: 6.59, y: 14.58), control1: CGPoint(x: 5.81, y: 16.63), control2: CGPoint(x: 5.81, y: 15.36))
+            path.addLine(to: CGPoint(x: 15.08, y: 6.10))
         case .search:
             path.addEllipse(in: CGRect(x: 11, y: 11, width: 16, height: 16).offsetBy(dx: -8, dy: -8))
             path.move(to: CGPoint(x: 21, y: 21))

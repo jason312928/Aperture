@@ -19,7 +19,7 @@ struct SettingsSelector<Option: Hashable>: View {
                 Icon(.chevronDown, size: 13).foregroundStyle(Appearance.muted)
                     .rotationEffect(.degrees(expanded ? 180 : 0))
             }
-            .font(.system(size: 13))
+            .apertureFont(13)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: SettingsFieldStyle.height, maxHeight: SettingsFieldStyle.height)
             .contentShape(Rectangle())
@@ -43,7 +43,7 @@ struct SettingsSelector<Option: Hashable>: View {
                                 Spacer(minLength: 0)
                                 if option == selected { Icon(.check, size: 13) }
                             }
-                            .font(.system(size: 13))
+                            .apertureFont(13)
                             .padding(.horizontal, 9)
                             .frame(minHeight: 31, alignment: .leading)
                         }

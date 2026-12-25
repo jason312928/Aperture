@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ModelLibrary: View {
+    @AperturePalette private var palette
     @Environment(\.apertureLanguage) private var language
     enum Tab { case available, added }
 
@@ -8,7 +9,6 @@ struct ModelLibrary: View {
     let catalog: [String]
     let capabilities: [String: Set<ModelCapability>]
     let connectionName: String
-    let height: CGFloat
     let compact: Bool
     let editManually: (Tab) -> Void
     let done: () -> Void
@@ -19,13 +19,12 @@ struct ModelLibrary: View {
     @FocusState private var searchFocused: Bool
 
     init(models: Binding<[String]>, catalog: [String], capabilities: [String: Set<ModelCapability>],
-         connectionName: String, initialTab: Tab, height: CGFloat, compact: Bool,
+         connectionName: String, initialTab: Tab, compact: Bool,
          editManually: @escaping (Tab) -> Void, done: @escaping () -> Void) {
         _models = models
         self.catalog = catalog
         self.capabilities = capabilities
         self.connectionName = connectionName
-        self.height = height
         self.compact = compact
         self.editManually = editManually
         self.done = done
@@ -54,7 +53,7 @@ struct ModelLibrary: View {
                         tabButton(language.text("已添加", "Added", "追加済み"), count: models.count, for: .added)
                     } else {
                         Text(language.text("已添加 · \(models.count)", "Added · \(models.count)", "追加済み · \(models.count) 件"))
-                            .font(.system(size: 12, weight: .semibold))
+                            .apertureFont(12, weight: .semibold)
                             .foregroundStyle(Appearance.muted)
                             .padding(.leading, 9)
                             .frame(height: 28)
@@ -68,7 +67,6 @@ struct ModelLibrary: View {
             }
             .padding(.horizontal, compact ? 15 : 22)
             .padding(.vertical, 14)
-            .frame(height: height)
 
             SettingsFooter(compact: compact) {
                 Text(language.text("已选 \(selected.count) 项", "\(selected.count) selected", "\(selected.count) 件を選択中"))
@@ -90,7 +88,7 @@ struct ModelLibrary: View {
             Icon(.search, size: 15).foregroundStyle(Appearance.muted)
             TextField(language.text("搜索模型或品牌", "Search models or brands", "モデルやブランドを検索"), text: $query)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
+                .apertureFont(13)
                 .focused($searchFocused)
             if !query.isEmpty {
                 IconButton(icon: .x, label: language.text("清除搜索", "Clear search", "検索をクリア"), size: 13, width: 25, height: 25) {
@@ -117,7 +115,7 @@ struct ModelLibrary: View {
                     .foregroundStyle(Appearance.muted)
                     .monospacedDigit()
             }
-            .font(.system(size: 12, weight: tab == value ? .semibold : .medium))
+            .apertureFont(12, weight: tab == value ? .semibold : .medium)
             .padding(.horizontal, 9)
             .frame(height: 28)
         }
@@ -143,10 +141,10 @@ struct ModelLibrary: View {
             if groups.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "square.stack")
-                        .font(.system(size: 20, weight: .light))
+                        .apertureFont(20, weight: .light)
                         .accessibilityHidden(true)
                     Text(emptyMessage)
-                        .font(.system(size: 13))
+                        .apertureFont(13)
                 }
                 .foregroundStyle(Appearance.muted)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -179,7 +177,7 @@ struct ModelLibrary: View {
                 .monospacedDigit()
             Spacer(minLength: 0)
         }
-        .font(.system(size: 11))
+        .apertureFont(11)
         .foregroundStyle(Appearance.muted)
         .padding(.horizontal, 9)
         .frame(height: 29)
@@ -198,7 +196,7 @@ struct ModelLibrary: View {
             } label: {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 4)
-                        .fill(checked ? Appearance.accent : .clear)
+                        .fill(checked ? palette.accent : .clear)
                         .strokeBorder(checked ? Color.clear : Appearance.line)
                         .overlay {
                             if checked {
@@ -208,7 +206,7 @@ struct ModelLibrary: View {
                         .frame(width: 15, height: 15)
                         .accessibilityHidden(true)
                     Text(model)
-                        .font(.system(size: 13))
+                        .apertureFont(13)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 0)
@@ -263,7 +261,7 @@ private struct CapabilityBadges: View {
         HStack(spacing: 3) {
             ForEach(capabilities, id: \.self) { capability in
                 Image(systemName: symbol(for: capability))
-                    .font(.system(size: 11, weight: .medium))
+                    .apertureFont(11, weight: .medium)
                     .foregroundStyle(Appearance.muted)
                     .frame(width: 20, height: 19)
                     .background(Appearance.raised, in: RoundedRectangle(cornerRadius: 5))
@@ -288,7 +286,6 @@ private struct CapabilityBadges: View {
 struct ManualModelEntry: View {
     @Environment(\.apertureLanguage) private var language
     let existing: Set<String>
-    let height: CGFloat
     let compact: Bool
     let cancel: () -> Void
     let add: ([String]) -> Void
@@ -303,7 +300,7 @@ struct ManualModelEntry: View {
         VStack(spacing: 0) {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text)
-                    .font(.system(size: 12.5, design: .monospaced))
+                    .apertureFont(12.5, design: .monospaced)
                     .scrollContentBackground(.hidden)
                     .padding(7)
                     .focused($editorFocused)
@@ -311,7 +308,7 @@ struct ManualModelEntry: View {
                     .accessibilityHint(language.text("每行一个，也可用逗号分隔", "Use one per line or separate with commas", "1 行に 1 件、またはカンマ区切りで入力"))
                 if text.isEmpty {
                     Text(language.text("每行一个模型 ID，也可用逗号分隔", "Enter one model ID per line or separate them with commas", "モデル ID を 1 行に 1 件、またはカンマ区切りで入力"))
-                        .font(.system(size: 13))
+                        .apertureFont(13)
                         .foregroundStyle(Appearance.muted)
                         .padding(.horizontal, 12)
                         .padding(.top, 11)
@@ -322,7 +319,6 @@ struct ManualModelEntry: View {
             .modifier(SettingsFieldStyle())
             .padding(.horizontal, compact ? 15 : 22)
             .padding(.vertical, 14)
-            .frame(height: height)
 
             SettingsFooter(compact: compact) {
                 Text(hasLongID ? language.text("每个 ID 最多 \(ModelIDs.maximumLength) 个字符", "Each ID can have up to \(ModelIDs.maximumLength) characters",

@@ -16,6 +16,9 @@ struct AttachmentFiles: Sendable {
     ]
 
     let directory: URL
+    var cipher: VaultCipher? = nil
+
+    var isEncrypted: Bool { cipher != nil }
 
     func prepare() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -33,10 +36,16 @@ struct AttachmentFiles: Sendable {
 
     func metadata(for id: String) throws -> Attachment {
         do {
-            return try JSONDecoder().decode(Attachment.self, from: Data(contentsOf: metadataURL(for: id)))
+            let data = try Data(contentsOf: metadataURL(for: id))
+            return try JSONDecoder().decode(Attachment.self, from: cipher?.open(data, scope: "attachment-metadata:" + id) ?? data)
         } catch {
             throw ApertureError("本地找不到对话中的附件，请重新添加。", "An attachment could not be found locally. Add it again.", "端末に添付ファイルが見つかりません。追加し直してください。")
         }
+    }
+
+    func data(for id: String) throws -> Data {
+        let data = try Data(contentsOf: url(for: id), options: .mappedIfSafe)
+        return try cipher?.open(data, scope: "attachment-data:" + id) ?? data
     }
 
     func remove(_ id: String) {
@@ -80,8 +89,9 @@ struct AttachmentFiles: Sendable {
         let path = try url(for: item.id)
         let metadata = try metadataURL(for: item.id)
         do {
-            try write(data, to: path)
-            try write(JSONEncoder().encode(item), to: metadata)
+            let encoded = try JSONEncoder().encode(item)
+            try write(cipher?.seal(data, scope: "attachment-data:" + item.id) ?? data, to: path)
+            try write(cipher?.seal(encoded, scope: "attachment-metadata:" + item.id) ?? encoded, to: metadata)
         } catch {
             remove(item.id)
             throw error
@@ -89,25 +99,37 @@ struct AttachmentFiles: Sendable {
         return item
     }
 
+    func contextText(for file: Attachment) throws -> String {
+        let metadata = try metadata(for: file.id)
+        let data = try data(for: file.id)
+        return try Self.textPart(metadata, data: data)
+    }
+
+    private static func textPart(_ file: Attachment, data: Data) throws -> String {
+        try "附件「\(file.name)」\n\(decodeText(data))"
+    }
+
     func modelMessages(_ messages: [Message]) throws -> [AIMessage] {
         var bytes = 0
         return try messages.compactMap { message in
+            try Task.checkCancellation()
             if message.content.trimmed.isEmpty && (message.attachments ?? []).isEmpty { return nil }
             guard message.role == .user, let attachments = message.attachments, !attachments.isEmpty else {
                 return AIMessage(role: message.role, content: message.content)
             }
             var parts: [AIMessage.Part] = message.content.trimmed.isEmpty ? [] : [.init(type: "text", text: message.content)]
             for file in attachments {
+                try Task.checkCancellation()
                 let metadata = try metadata(for: file.id)
                 bytes += metadata.size
                 guard bytes <= Self.maxContext else {
                     throw ApertureError("这条对话的附件超过 48 MB，请新建对话后继续。", "This conversation exceeds 48 MB of attachments. Start a new conversation to continue.",
                         "このチャットの添付ファイルは合計 48 MB を超えています。新規チャットを作成してください。")
                 }
-                let data = try Data(contentsOf: url(for: file.id), options: .mappedIfSafe)
+                let data = try data(for: file.id)
                 switch metadata.kind {
                 case .text:
-                    parts.append(try .init(type: "text", text: "附件「\(metadata.name)」\n\(Self.decodeText(data))"))
+                    parts.append(try .init(type: "text", text: Self.textPart(metadata, data: data)))
                 case .image:
                     parts.append(.init(type: "image", data: data, mediaType: metadata.mediaType))
                 case .pdf:

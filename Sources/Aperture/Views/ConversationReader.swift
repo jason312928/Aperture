@@ -1,123 +1,358 @@
-import AppKit
 import SwiftUI
 
 struct ConversationReader<Footer: View>: View {
+    @Environment(\.aperturePrivate) private var privateSpace
     @Environment(\.apertureLanguage) private var language
+    let chat: ChatStore
     let history: Conversation?
+    let usageRates: [String: UsageRate]
+    let searchJump: MessageJump?
+    let findRequest: Int
+    let focusComposer: () -> Void
     let reply: LiveReply?
-    let waiting: Bool
     let canRetry: Bool
     let lane: CGFloat
     let wide: Bool
     let bottomRequest: Int
     let retry: () -> Void
-    let prompt: (String) -> Void
     let preview: (Attachment) -> Void
     let attachments: AttachmentFiles
+    let editingID: String?
+    let editJump: MessageJump?
+    let edit: (Message) -> Void
     @ViewBuilder let footer: ((() -> Void)?) -> Footer
 
+    @State private var showJump = false
+    @State private var jumpRequest = 0
+
+    var body: some View {
+        let hasMessages = history?.messages.isEmpty == false
+        VStack(spacing: 0) {
+            if let history, hasMessages {
+                ConversationScrollView(
+                    chat: chat, messages: history.messages, usageRates: usageRates,
+                    searchJump: searchJump, findRequest: findRequest,
+                    focusComposer: focusComposer, live: reply, canRetry: canRetry && !chat.isGenerating, lane: lane, wide: wide, bottomRequest: bottomRequest,
+                    jumpRequest: jumpRequest, retry: retry, preview: preview, attachments: attachments,
+                    editingID: editingID, editJump: editJump, edit: edit, showJump: $showJump
+                )
+                    .id(history.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+            } else {
+                Spacer(minLength: 0)
+                if !chat.activeHistoryReady {
+                    if chat.activeLoadFailed {
+                        Button(language.text("重新读取会话", "Retry loading conversation", "チャットを再読み込み")) {
+                            chat.select(chat.activeID)
+                        }
+                    } else {
+                        ProgressView().controlSize(.small)
+                            .accessibilityLabel(language.text("正在读取会话", "Loading conversation", "チャットを読み込み中"))
+                    }
+                }
+            }
+
+            if privateSpace && !hasMessages && chat.activeHistoryReady {
+                PrivateSpaceWelcome()
+                    .frame(width: min(390, lane))
+                    .padding(.bottom, 24)
+            }
+
+            footer(hasMessages && showJump ? { jumpRequest += 1 } : nil)
+                .frame(width: hasMessages ? lane : min(580, lane))
+                .padding(.top, hasMessages ? 5 : 0)
+                .padding(.bottom, hasMessages ? 8 : 0)
+                .zIndex(1)
+
+            if !hasMessages {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: history?.id) { _, _ in showJump = false }
+    }
+}
+
+private struct ConversationScrollView: View {
+    let chat: ChatStore
+    let messages: [Message]
+    let usageRates: [String: UsageRate]
+    let searchJump: MessageJump?
+    let findRequest: Int
+    let focusComposer: () -> Void
+    let live: LiveReply?
+    let canRetry: Bool
+    let lane: CGFloat
+    let wide: Bool
+    let bottomRequest: Int
+    let jumpRequest: Int
+    let retry: () -> Void
+    let preview: (Attachment) -> Void
+    let attachments: AttachmentFiles
+    let editingID: String?
+    let editJump: MessageJump?
+    let edit: (Message) -> Void
+    @Binding var showJump: Bool
+
+    @Environment(\.apertureLanguage) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var position = ScrollPosition(edge: .bottom)
-    @State private var pinned = true
+    @State private var phase = ScrollPhase.idle
+    @State private var following = true
+    @State private var endVisible = false
+    @State private var deleting: Message?
+    @State private var findOpen = false
+    @State private var segmentStart: String?
+    @State private var query = ""
+    @State private var findResults: (term: String, ids: [String])?
+    @State private var highlighted: MessageJump?
+    @FocusState private var findFocused: Bool
 
-    private struct Metrics: Equatable {
-        let content: CGFloat
-        let viewport: CGFloat
-        let distance: CGFloat
+    private enum Target: Hashable { case end }
+
+    private struct FindRequest: Equatable, Sendable {
+        let term: String
+        let messages: [Message]
     }
 
-    private enum Row: Identifiable {
-        case message(Message)
-        case live(LiveReply)
+    private struct Row: Identifiable {
+        let id: String
+        let message: Message?
+        let live: LiveReply?
+    }
 
-        var message: Message? {
-            if case .message(let value) = self { return value }
-            return nil
+    private struct TranscriptRows: RandomAccessCollection {
+        let messages: [Message]
+        let live: LiveReply?
+        let replaced: Int?
+
+        init(messages: [Message], live: LiveReply?) {
+            self.messages = messages
+            self.live = live
+            replaced = live?.targetMessageID.flatMap { id in messages.lastIndex { $0.id == id } }
         }
 
-        var liveReply: LiveReply? {
-            if case .live(let value) = self { return value }
-            return nil
-        }
+        var startIndex: Int { 0 }
+        var endIndex: Int { messageCount + (live == nil ? 0 : 1) }
+        private var messageCount: Int { messages.count - (replaced == nil ? 0 : 1) }
 
-        var id: String {
-            switch self {
-            case .message(let message): message.id
-            case .live(let reply): reply.id
-            }
+        subscript(index: Int) -> Row {
+            if index == messageCount, let live { return Row(id: live.id, message: nil, live: live) }
+            let position = replaced.map { index >= $0 ? index + 1 : index } ?? index
+            let message = messages[position]
+            return Row(id: message.id, message: message, live: nil)
         }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Group {
-                if let history, !history.messages.isEmpty {
-                    reader(history)
-                        .id(history.id)
-                        .transition(Appearance.transition(y: 9))
-                } else {
-                    welcome
-                        .transition(Appearance.transition(y: 9))
-                }
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                if findOpen { findBar(proxy) }
+                if segmentStart != nil { segmentBar }
+                transcript
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            footer(history?.messages.isEmpty == false && !pinned ? jump : nil)
-                .zIndex(1)
+            .onChange(of: bottomRequest) { _, _ in
+                if !following || !endVisible || editingID != nil { goToEnd(proxy) }
+            }
+            .onChange(of: jumpRequest) { _, _ in
+                withAnimation(reduceMotion ? nil : Appearance.slide) { goToEnd(proxy) }
+            }
+            .onChange(of: findRequest) { _, _ in
+                findOpen = true
+                findFocused = true
+            }
+            .task(id: searchJump) {
+                guard let jump = searchJump, messages.contains(where: { $0.id == jump.id }) else { return }
+                await Task.yield()
+                reveal(jump, proxy: proxy)
+            }
+            .onChange(of: editJump) { _, jump in
+                guard let jump else { return }
+                following = false
+                withAnimation(reduceMotion ? nil : Appearance.slide) { proxy.scrollTo(jump.id, anchor: .center) }
+            }
+            .onExitCommand {
+                if segmentStart != nil { segmentStart = nil }
+                else if findOpen { closeFind() }
+            }
+            .alert(language.text("删除这条消息？", "Delete this message?", "このメッセージを削除しますか？"),
+                   isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { message in
+                Button(language.text("删除", "Delete", "削除"), role: .destructive) {
+                    run {
+                        try await chat.changeMessage(message.id) { item, index in
+                            item.invalidateSummary(at: index)
+                            item.messages.remove(at: index)
+                        }
+                    }
+                }
+                Button(language.text("取消", "Cancel", "キャンセル"), role: .cancel) { deleting = nil }
+            }
         }
-        .onChange(of: history?.id) { _, _ in resetPosition() }
-        .onChange(of: bottomRequest) { _, _ in resetPosition() }
     }
 
-    private func reader(_ history: Conversation) -> some View {
-        let live = reply?.conversationId == history.id ? reply : nil
-        let rows = history.messages.map(Row.message) + (live.map { [.live($0)] } ?? [])
+    private func findBar(_ proxy: ScrollViewProxy) -> some View {
+        let term = query.trimmed
+        let request = FindRequest(term: term, messages: messages)
+        let hits = findResults?.term == term ? findResults?.ids ?? [] : []
+        let selected = highlighted.flatMap { hits.firstIndex(of: $0.id) }
+        return HStack(spacing: 5) {
+            let title = language.text("在此对话中查找", "Find in this conversation", "このチャット内を検索")
+            Icon(.search, size: 13).foregroundStyle(Appearance.muted)
+            TextField(title, text: $query)
+                .textFieldStyle(.plain)
+                .focused($findFocused)
+                .onSubmit { move(1, hits: hits, selected: selected, proxy: proxy) }
+                .onChange(of: term) { _, _ in highlighted = nil }
+            if !query.isEmpty { Text("\(selected.map { $0 + 1 } ?? 0)/\(hits.count)").monospacedDigit().foregroundStyle(Appearance.muted) }
+            IconButton(icon: .chevronLeft, label: language.text("上一处", "Previous match", "前の一致"), size: 12, width: 23, height: 24) {
+                move(-1, hits: hits, selected: selected, proxy: proxy)
+            }
+            .disabled(hits.isEmpty)
+            IconButton(icon: .chevronRight, label: language.text("下一处", "Next match", "次の一致"), size: 12, width: 23, height: 24) {
+                move(1, hits: hits, selected: selected, proxy: proxy)
+            }
+            .disabled(hits.isEmpty)
+            IconButton(icon: .x, label: language.text("关闭查找", "Close find", "検索を閉じる"), size: 12, width: 23, height: 24, action: closeFind)
+        }
+        .apertureFont(12)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .modifier(SettingsFieldStyle())
+        .frame(maxWidth: min(lane, 405))
+        .padding(.bottom, 5)
+        .task(id: request) {
+            guard !term.isEmpty else { findResults = nil; return }
+            let scan = Task.detached(priority: .userInitiated) {
+                var ids: [String] = []
+                for message in request.messages {
+                    if Task.isCancelled { break }
+                    if message.content.localizedStandardContains(request.term) { ids.append(message.id) }
+                }
+                return ids
+            }
+            let ids = await withTaskCancellationHandler { await scan.value } onCancel: { scan.cancel() }
+            guard !Task.isCancelled, query.trimmed == term else { return }
+            findResults = (term, ids)
+            if let first = ids.first, highlighted?.term != term || highlighted.map({ !ids.contains($0.id) }) == true {
+                reveal(MessageJump(id: first, term: term), proxy: proxy)
+            }
+        }
+    }
+
+    private var segmentBar: some View {
+        HStack(spacing: 7) {
+            Text(language.text("选择结束消息，再点「复制到此消息」", "Choose an end message, then select Copy through this message.", "終了メッセージで「このメッセージまでコピー」を選びます。"))
+                .apertureFont(11).foregroundStyle(Appearance.muted)
+            Spacer()
+            IconButton(icon: .x, label: language.text("取消选段", "Cancel range", "範囲選択を取り消す"),
+                       size: 11, width: 22, height: 23) { segmentStart = nil }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .modifier(SettingsFieldStyle())
+        .frame(maxWidth: min(lane, 405))
+        .padding(.bottom, 5)
+    }
+
+    private func chooseRange(_ id: String) {
+        if let first = segmentStart {
+            segmentStart = nil
+            run { try await chat.copyRange(from: first, through: id) }
+        } else {
+            segmentStart = id
+        }
+    }
+
+    private func move(_ delta: Int, hits: [String], selected: Int?, proxy: ScrollViewProxy) {
+        guard !hits.isEmpty else { return }
+        let index = ((selected ?? (delta > 0 ? -1 : 0)) + delta + hits.count) % hits.count
+        reveal(MessageJump(id: hits[index], term: query.trimmed), proxy: proxy)
+    }
+
+    private func closeFind() {
+        findOpen = false
+        query = ""
+        findResults = nil
+        highlighted = nil
+        focusComposer()
+    }
+
+    private func reveal(_ jump: MessageJump, proxy: ScrollViewProxy) {
+        following = false
+        highlighted = jump
+        withAnimation(reduceMotion ? nil : Appearance.slide) { proxy.scrollTo(jump.id, anchor: .center) }
+    }
+
+    private func quote(_ text: String) { chat.quote(text); focusComposer() }
+
+    private func run(_ action: @escaping () async throws -> Void) {
+        Task {
+            do { try await action() }
+            catch { chat.notice = error.localizedDescription }
+        }
+    }
+
+    private var transcript: some View {
+        let rows = TranscriptRows(messages: messages, live: live)
+        let retryID = canRetry ? rows.last?.id : nil
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 26) {
-                ForEach(rows) { row in
-                    switch row {
-                    case .message(let message) where message.role == .user:
-                        UserMessage(message: message, width: min(lane * 0.82, 620), files: attachments, preview: preview)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .transition(Appearance.transition(y: 8))
-                    default:
-                        AssistantMessage(message: row.message, live: row.liveReply,
-                                         retry: !waiting && row.id == rows.last?.id && canRetry ? retry : nil)
-                            .transition(Appearance.transition(y: 8))
-                    }
-                }
-                if rows.last?.id == history.messages.last?.id, history.messages.last?.role == .user, !waiting && canRetry {
-                    Button(action: retry) {
-                        HStack(spacing: 7) {
-                            Icon(.rotateCcw, size: 16)
-                            Text(language.text("继续生成", "Continue generating", "生成を続ける"))
+            VStack(spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 26) {
+                    ForEach(rows) { row in
+                        VStack(alignment: .leading, spacing: 0) {
+                            if let message = row.message, message.role == .user {
+                                userRow(message)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            } else {
+                                AssistantMessage(message: row.message, live: row.live, chat: chat, usageRates: usageRates,
+                                                 retry: row.id == retryID ? retry : nil,
+                                                 quote: quote, find: { findOpen = true; findFocused = true },
+                                                 segment: chooseRange, segmentStarted: segmentStart != nil,
+                                                 remove: { deleting = row.message })
+                            }
                         }
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 11).frame(height: 34)
+                        .environment(\.apertureSearchHighlight, highlighted?.id == row.id ? highlighted?.term ?? "" : "")
+                        .id(row.id)
                     }
-                    .buttonStyle(ApertureButtonStyle(tone: .outline))
+                    if live == nil, messages.last?.role == .user, canRetry {
+                        Button(action: retry) {
+                            HStack(spacing: 7) {
+                                Icon(.rotateCcw, size: 16)
+                                Text(language.text("继续生成", "Continue generating", "生成を続ける"))
+                            }
+                            .apertureFont(13, weight: .medium)
+                            .padding(.horizontal, 11).frame(height: 34)
+                        }
+                        .buttonStyle(ApertureButtonStyle(tone: .outline))
+                    }
                 }
+
+                Color.clear.frame(height: 28)
+                    .accessibilityHidden(true)
+                    .id(Target.end)
+                    .onScrollVisibilityChange { visible in
+                        endVisible = visible
+                        if visible && phase == .idle { following = true }
+                    }
             }
             .frame(width: lane)
             .frame(maxWidth: .infinity)
-            .padding(.top, wide ? 38 : 25)
-            .padding(.bottom, 28)
-
+            .padding(.top, wide ? 29 : 22)
         }
-        .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(following && editingID == nil ? .bottom : nil, for: .sizeChanges)
+        .onChange(of: following || endVisible, initial: true) { _, atEnd in showJump = !atEnd }
         .scrollBounceBehavior(.basedOnSize)
         .contentMargins(.top, reduceTransparency ? 0 : 15, for: .scrollContent)
         .contentMargins(.bottom, reduceTransparency ? 0 : 30, for: .scrollContent)
-        .onScrollGeometryChange(for: Metrics.self) { geometry in
-            Metrics(content: geometry.contentSize.height,
-                    viewport: geometry.containerSize.height,
-                    distance: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
-        } action: { old, new in
-            if old.content != new.content || old.viewport != new.viewport {
-                if pinned && new.distance > 1 { position.scrollTo(edge: .bottom) }
-            } else if pinned != (new.distance < 76) {
-                pinned = new.distance < 76
+        .onScrollPhaseChange { oldPhase, newPhase in
+            phase = newPhase
+            switch newPhase {
+            case .tracking, .interacting, .decelerating:
+                following = false
+            case .idle:
+                if oldPhase != .animating { following = endVisible }
+            default:
+                break
             }
         }
         .mask {
@@ -137,154 +372,202 @@ struct ConversationReader<Footer: View>: View {
         .padding(.bottom, reduceTransparency ? 0 : -30)
     }
 
-    private var welcome: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            WelcomePrompt(icon: .pencil, title: language.text("写作灵感", "Writing ideas", "文章を考える"), delay: 0) { prompt(language.text("帮我构思一段文字，主题是", "Help me draft a passage about ",
-                "次のテーマについて、文章の案を考えてください。")) }
-            WelcomePrompt(icon: .bookOpen, title: language.text("解释概念", "Explain a concept", "概念を解説する"), delay: 0.028) { prompt(language.text("请用通俗的语言解释", "Explain in simple terms: ",
-                "次の内容をわかりやすく説明してください。")) }
-            WelcomePrompt(icon: .lightbulb, title: language.text("一起想办法", "Brainstorm together", "アイデアを出す"), delay: 0.056) { prompt(language.text("和我一起想想，怎样才能", "Help me brainstorm ways to ",
-                "次のことを実現する方法を一緒に考えてください。")) }
+    private func userRow(_ message: Message) -> some View {
+        let canEdit = chat.selection != nil && !chat.isGenerating && !chat.activeReplyIsUnsaved
+        return UserMessage(message: message, width: min(lane * 0.82, 620), files: attachments, preview: preview,
+                           canEdit: canEdit, editing: editingID == message.id, edit: { edit(message) },
+                           canSwitch: editingID == nil && !chat.isGenerating && !chat.activeReplyIsUnsaved) { index in
+            following = false
+            run { try await chat.changeMessage(message.id) { $0.chooseEdit(index, at: $1) } }
         }
-        .frame(width: lane, alignment: .leading)
-        .padding(.bottom, wide ? 15 : 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-
     }
 
-    private func resetPosition() {
-        pinned = true
-        position.scrollTo(edge: .bottom)
-    }
-
-    private func jump() {
-        pinned = true
-        withAnimation(reduceMotion ? nil : Appearance.enter) { position.scrollTo(edge: .bottom) }
-    }
-}
-
-private struct WelcomePrompt: View {
-    let icon: Glyph
-    let title: String
-    let delay: Double
-    let action: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var appeared = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Icon(icon, size: 17)
-                Text(title).foregroundStyle(Appearance.muted)
-            }
-            .font(.system(size: 14, weight: .regular))
-            .padding(.horizontal, 14)
-            .frame(height: 42)
-        }
-        .buttonStyle(ApertureButtonStyle())
-        .offset(y: appeared || reduceMotion ? 0 : 5)
-        .opacity(appeared || reduceMotion ? 1 : 0)
-        .onAppear { withAnimation(reduceMotion ? nil : Appearance.enter.delay(delay)) { appeared = true } }
+    private func goToEnd(_ proxy: ScrollViewProxy) {
+        following = true
+        proxy.scrollTo(Target.end, anchor: .bottom)
     }
 }
 
 private struct UserMessage: View {
+    @Environment(\.apertureLanguage) private var language
+    @Environment(\.apertureSearchHighlight) private var highlight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AperturePalette private var palette
+    @State private var hovering = false
     let message: Message
     let width: CGFloat
     let files: AttachmentFiles
     let preview: (Attachment) -> Void
+    let canEdit: Bool
+    let editing: Bool
+    let edit: () -> Void
+    let canSwitch: Bool
+    let switchEdit: (Int) -> Void
+
+    private var copyTitle: String { language.text("复制消息", "Copy message", "メッセージをコピー") }
+    private var editTitle: String { language.text("编辑消息", "Edit message", "メッセージを編集") }
+    private var images: [Attachment] { (message.attachments ?? []).filter { $0.kind == .image } }
 
     var body: some View {
-        let bubble = UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14,
-                                            bottomTrailingRadius: 5, topTrailingRadius: 14)
-        VStack(alignment: .leading, spacing: 7) {
+        let visible = hovering && !editing
+        VStack(alignment: .trailing, spacing: 1) {
+            bubble
+            HStack(spacing: 2) {
+                if let sentAt = message.sentAt {
+                    Text(sentAt.formatted(.dateTime.hour().minute().locale(language.locale)))
+                        .apertureFont(12)
+                        .monospacedDigit()
+                        .padding(.trailing, 3)
+                }
+                if let edits = message.edits, !edits.alternatives.isEmpty {
+                    MessageVersionPicker(index: edits.selected, count: edits.alternatives.count + 1,
+                                         enabled: canSwitch, select: switchEdit)
+                }
+                MessageCopyButton(content: message.content, title: copyTitle, size: 25, iconSize: 14,
+                                  copyWithImages: images.isEmpty ? nil : copyMessage)
+                IconButton(icon: .pencil, label: editTitle, size: 14, width: 25, height: 25, action: edit)
+                    .disabled(!canEdit)
+            }
+            .foregroundStyle(palette.muted)
+            .padding(.trailing, 4)
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .animation(reduceMotion ? nil : Appearance.quick, value: visible)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .accessibilityAction(named: Text(copyTitle)) {
+            if !message.content.isEmpty || !images.isEmpty { _ = copyMessage() }
+        }
+        .accessibilityAction(named: Text(editTitle)) { if canEdit { edit() } }
+        .frame(maxWidth: width, alignment: .trailing)
+    }
+
+    private func copyMessage() -> Bool {
+        MessageClipboard.copy(message.content, images: images, files: files)
+    }
+
+    private var bubble: some View {
+        let shape = RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius)
+        return VStack(alignment: .leading, spacing: 7) {
             if let attachments = message.attachments, !attachments.isEmpty {
                 AttachmentCards(items: attachments.map { .init(id: $0.id, name: $0.name, attachment: $0) },
                                 files: files, preview: preview)
-
             }
             if !message.content.isEmpty {
                 if MarkdownDocument.hasMath(message.content) {
                     MarkdownView(id: message.id, content: message.content)
                 } else {
-                    Text(message.content)
-                        .font(.system(size: 15)).lineSpacing(6).textSelection(.enabled)
+                    Text(markedText(message.content, query: highlight))
+                        .apertureFont(15).lineSpacing(6).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(Appearance.messageBubble, in: bubble)
-        .overlay { bubble.strokeBorder(Appearance.edge.opacity(0.63)) }
-        .frame(maxWidth: width, alignment: .trailing)
-
+        .background(palette.bubble, in: shape)
+        .overlay {
+            shape.strokeBorder(editing ? Appearance.composerFocusedOutline : Appearance.edge.opacity(0.63))
+                .allowsHitTesting(false)
+        }
     }
 }
 
 private struct AssistantMessage: View {
+    @AperturePalette private var palette
     @Environment(\.apertureLanguage) private var language
     let message: Message?
     let live: LiveReply?
+    let chat: ChatStore
+    let usageRates: [String: UsageRate]
     let retry: (() -> Void)?
+    let quote: (String) -> Void
+    let find: () -> Void
+    let segment: (String) -> Void
+    let segmentStarted: Bool
+    let remove: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showReasoning = false
-    @State private var copyStatus: CopyStatus = .idle
-    @State private var copyReset: Task<Void, Never>?
+    @State private var hovering = false
+    @State private var detailsOpen = false
 
-    private enum CopyStatus { case idle, copied, error }
+    private var sources: [WebSource] { live?.sources ?? message?.sources ?? [] }
 
     var body: some View {
-        let content = live?.content ?? message?.content ?? ""
-        let reasoning = live?.reasoning ?? message?.reasoning ?? ""
+        let content = message?.content ?? ""
+        let hasContent = live?.hasContent ?? !content.isEmpty
+        let hasReasoning = live?.hasReasoning ?? (message?.reasoning?.isEmpty == false)
         let streaming = live != nil
 
-        HStack(alignment: .top, spacing: 11) {
-            ApertureMark(size: 24).padding(.top, 1)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(live?.model ?? message?.model ?? "Aperture")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Appearance.muted)
-                    .frame(height: 24, alignment: .leading)
-                if streaming && content.isEmpty && reasoning.isEmpty {
-                    HStack(spacing: 6) {
-                        PulseDots(count: 3)
-                        Text(language.text("正在生成…", "Generating…", "生成中…")).font(.system(size: 13)).foregroundStyle(Appearance.muted)
-                    }
-                    .transition(Appearance.transition(y: -4))
-                }
-                if !reasoning.isEmpty {
-                    reasoningDetails(reasoning, waiting: streaming && content.isEmpty)
-                }
-                if !content.isEmpty, let id = live?.id ?? message?.id {
-                    MarkdownView(id: id, content: content, streaming: streaming)
-                        .transition(Appearance.transition(y: 4))
-                    if streaming { PulseDots(count: 1).padding(.leading, 3).padding(.top, 4) }
-                }
-                if message?.status == .stopped {
-                    Text(language.text("已停止生成", "Generation stopped", "生成を停止しました")).font(.system(size: 13)).foregroundStyle(Appearance.muted)
-                        .transition(Appearance.transition(y: 4))
-                }
-                if let error = message?.error {
-                    Text(error).font(.system(size: 13)).foregroundStyle(Appearance.danger)
-                        .padding(.top, 4)
-                        .transition(Appearance.transition(y: 4))
-                }
-                if !streaming && (!content.isEmpty || retry != nil) {
-                    actions(content)
-                        .transition(Appearance.transition(y: 4))
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            if live != nil || message?.replyElapsed != nil {
+                ReplyElapsedView(reply: live, elapsed: message?.replyElapsed)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .animation(reduceMotion ? nil : Appearance.enter, value: content.isEmpty)
-            .animation(reduceMotion ? nil : Appearance.enter, value: streaming)
+            if streaming && !hasContent && !hasReasoning {
+                HStack(spacing: 6) {
+                    PulseDots(count: 3)
+                    Text(live?.searching == true ? language.text("正在查找网页…", "Searching the web…", "ウェブを検索中…")
+                         : language.text("正在生成…", "Generating…", "生成中…")).apertureFont(13).foregroundStyle(palette.muted)
+                }
+                .transition(Appearance.transition(y: -4))
+            }
+            if hasReasoning {
+                reasoningDetails(waiting: streaming && !hasContent)
+            }
+            if hasContent, let id = live?.id ?? message?.id {
+                MarkdownView(id: id, content: content, live: live, sources: sources)
+                    .equatable()
+                    .foregroundStyle(palette.replyInk)
+                    .environment(\.apertureReplyForeground, true)
+            }
+            if live?.reconnecting == true {
+                Text(language.text("正在重新连接…", "Reconnecting…", "再接続中…"))
+                    .apertureFont(12).foregroundStyle(palette.muted).padding(.top, 4)
+            }
+            SearchSourcesView(sources: sources)
+            if message?.status == .stopped {
+                Text(language.text("已停止生成", "Generation stopped", "生成を停止しました")).apertureFont(13).foregroundStyle(palette.muted)
+                    .transition(Appearance.transition(y: 4))
+            }
+            if let error = message?.error {
+                Text(error).apertureFont(13).foregroundStyle(Appearance.danger)
+                    .padding(.top, 4)
+                    .transition(Appearance.transition(y: 4))
+            }
+            if let id = chat.activeID, let pending = chat.unsavedReplies[id], pending.messageID == message?.id {
+                HStack(spacing: 8) {
+                    Text(language.text("此回复尚未保存", "This reply is not saved", "この回答は未保存です"))
+                        .foregroundStyle(Appearance.danger)
+                    Button(language.text("重试保存", "Retry save", "保存を再試行")) {
+                        Task { await chat.retrySavingReply(in: id) }
+                    }
+                    .buttonStyle(ApertureButtonStyle(tone: .outline))
+                    .disabled(chat.isSavingReply(in: id))
+                }
+                .apertureFont(12)
+                .padding(.top, 5)
+            }
+            if !streaming && message != nil {
+                ZStack {
+                    Color.clear
+                    actions(content)
+                        .opacity(hovering || detailsOpen ? 1 : 0)
+                        .allowsHitTesting(hovering || detailsOpen)
+                        .accessibilityHidden(!hovering && !detailsOpen)
+                }
+                .fixedSize()
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+                .animation(reduceMotion ? nil : Appearance.quick, value: hovering || detailsOpen)
+                .transition(Appearance.transition(y: 4))
+            }
         }
-
-        .onDisappear { copyReset?.cancel() }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func reasoningDetails(_ reasoning: String, waiting: Bool) -> some View {
+    private func reasoningDetails(waiting: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Button {
                 withAnimation(reduceMotion ? nil : Appearance.quick) { showReasoning.toggle() }
@@ -297,58 +580,56 @@ private struct AssistantMessage: View {
             }
             .buttonStyle(.plain)
             if showReasoning {
-                ViewThatFits(in: .vertical) {
-                    Text(reasoning).lineSpacing(5).fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    ScrollView {
-                        Text(reasoning).lineSpacing(5).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
+                ReasoningText(content: message?.reasoning ?? "", live: live)
                 .frame(maxHeight: 260)
                 .padding(.vertical, 4).padding(.leading, 11)
                 .overlay(alignment: .leading) { Rectangle().fill(Appearance.line).frame(width: 2) }
             }
         }
-        .font(.system(size: 13)).foregroundStyle(Appearance.muted)
+        .apertureFont(13).foregroundStyle(palette.muted)
         .padding(.top, 3).padding(.bottom, 8)
     }
 
     private func actions(_ content: String) -> some View {
         HStack(spacing: 1) {
             if !content.isEmpty {
-                Button { copy(content) } label: {
-                    Icon(copyStatus == .copied ? .check : .copy, size: 16)
-                        .foregroundStyle(Appearance.muted)
-                        .id(copyStatus == .copied)
-                        .transition(Appearance.transition(scale: 0.72))
-                        .frame(width: 30, height: 30)
+                MessageCopyButton(content: content, title: language.text("复制回复", "Copy response", "回答をコピー"))
+            }
+            if let message, message.versionCount > 1 {
+                MessageVersionPicker(index: message.versionIndex, count: message.versionCount,
+                                     enabled: !chat.isGenerating && !chat.activeReplyIsUnsaved) { index in
+                    Task {
+                        do {
+                            try await chat.changeMessage(message.id) { item, position in
+                                item.messages[position].chooseVersion(index)
+                                item.invalidateSummary(at: position)
+                            }
+                        } catch { chat.notice = error.localizedDescription }
+                    }
                 }
-                .buttonStyle(ApertureButtonStyle())
-                .accessibilityLabel(copyStatus == .copied ? language.text("已复制", "Copied", "コピーしました") : language.text("复制回复", "Copy response", "回答をコピー"))
-                .help(copyStatus == .copied ? language.text("已复制", "Copied", "コピーしました") : language.text("复制回复", "Copy response", "回答をコピー"))
             }
             if let retry {
                 IconButton(icon: .rotateCcw, label: language.text("重新生成", "Regenerate", "再生成"), size: 16, width: 30, height: 30, action: retry)
             }
-            if copyStatus == .error {
-                Text(language.text("无法访问剪贴板", "Clipboard unavailable", "クリップボードを利用できません")).font(.system(size: 12)).foregroundStyle(Appearance.danger)
+            if let message {
+                if retry != nil, message.status == .stopped || message.status == .error, !content.isEmpty {
+                    IconButton(icon: .chevronRight, label: language.text("续写回复", "Continue reply", "回答の続きを読む"),
+                               size: 15, width: 28, height: 30, action: chat.continueReply)
+                }
+                IconButton(icon: .ellipsis, label: language.text("回复详情", "Reply details", "回答の詳細"),
+                           size: 16, width: 30, height: 30) {
+                    detailsOpen.toggle()
+                }
+                .popover(isPresented: $detailsOpen, arrowEdge: .bottom) {
+                    ReplyDetailsPopover(message: message, actions: MessageActions(
+                        message: message, chat: chat, quote: quote, find: find, segment: { segment(message.id) },
+                        segmentStarted: segmentStarted, remove: remove), rates: usageRates)
+                }
             }
         }
-        .padding(.top, 6).padding(.leading, -6)
-        .animation(reduceMotion ? nil : Appearance.enter, value: copyStatus)
+        .padding(.top, 6)
     }
 
-    private func copy(_ content: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        copyStatus = pasteboard.setString(content, forType: .string) ? .copied : .error
-        copyReset?.cancel()
-        copyReset = Task {
-            try? await Task.sleep(for: .milliseconds(1800))
-            if !Task.isCancelled { copyStatus = .idle }
-        }
-    }
 }
 
 private struct PulseDots: View {

@@ -73,18 +73,20 @@ private actor AttachmentThumbnails {
 
     private init() { cache.countLimit = 128 }
 
-    func thumbnail(_ url: URL) -> CGImage? {
-        let key = url as NSURL
-        if let cached = cache.object(forKey: key) { return cached.image }
-        guard let source = CGImageSourceCreateWithURL(key, nil),
+    func thumbnail(_ files: AttachmentFiles, id: String) -> CGImage? {
+        let key = files.isEncrypted ? nil : (try? files.url(for: id)).map { $0 as NSURL }
+        if let key, let cached = cache.object(forKey: key) { return cached.image }
+        guard let data = try? files.data(for: id),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 112
               ] as CFDictionary) else { return nil }
-        cache.setObject(ImageValue(image), forKey: key)
+        if let key { cache.setObject(ImageValue(image), forKey: key) }
         return image
     }
+
 }
 
 private struct AttachmentCard: View {
@@ -114,9 +116,9 @@ private struct AttachmentCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.attachment?.name ?? item.name)
-                        .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                        .apertureFont(12, weight: .medium).lineLimit(1)
                     Text(item.attachment?.sizeLabel ?? language.text("正在读取…", "Reading…", "読み込み中…"))
-                        .font(.system(size: 10)).foregroundStyle(Appearance.muted)
+                        .apertureFont(10).foregroundStyle(Appearance.muted)
                 }
             }
             .padding(.leading, 5).padding(.trailing, remove == nil ? 7 : 17)
@@ -128,6 +130,7 @@ private struct AttachmentCard: View {
         .buttonStyle(.plain)
         .disabled(item.attachment == nil)
         .accessibilityLabel(language.text("预览 \(item.name)", "Preview \(item.name)", "「\(item.name)」をプレビュー"))
+        .restoresWorkspaceFocus(to: .attachment(item.id))
         .overlay(alignment: .topTrailing) {
             if let remove {
                 Button(action: remove) {
@@ -149,8 +152,8 @@ private struct AttachmentCard: View {
         .onHover { hovering = $0 }
         .animation(reduceMotion ? nil : Appearance.quick, value: hovering)
         .task(id: item.attachment?.id) {
-            guard let file = item.attachment, file.kind == .image, let url = try? files.url(for: file.id) else { return }
-            let loaded = await AttachmentThumbnails.shared.thumbnail(url)
+            guard let file = item.attachment, file.kind == .image else { return }
+            let loaded = await AttachmentThumbnails.shared.thumbnail(files, id: file.id)
             if Task.isCancelled { return }
             withAnimation(reduceMotion ? nil : Appearance.quick) { thumbnail = loaded }
         }
@@ -164,6 +167,8 @@ struct AttachmentPreview: View {
     let close: () -> Void
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @FocusState private var closeFocused: Bool
+    @AccessibilityFocusState private var closeAccessibilityFocused: Bool
 
     private var backdropColor: Color {
         if reduceTransparency { return Color(hex: 0x252b36) }
@@ -178,19 +183,17 @@ struct AttachmentPreview: View {
                         if !reduceTransparency && file.kind != .image { Rectangle().fill(.ultraThinMaterial) }
                     }
                 Group {
-                    if let url = try? files.url(for: file.id) {
-                        switch file.kind {
-                        case .image:
-                            ZoomImage(url: url, name: file.name, close: close)
-                        case .pdf, .text:
-                            Group {
-                                if file.kind == .pdf { PDFPreview(url: url) }
-                                else { TextAttachmentPreview(url: url) }
-                            }
-                            .padding(12)
-                            .frame(width: proxy.size.width * 0.8, height: proxy.size.height * 0.8)
-                            .background(Appearance.panel, in: RoundedRectangle(cornerRadius: 12))
+                    switch file.kind {
+                    case .image:
+                        ZoomImage(files: files, id: file.id, name: file.name, close: close)
+                    case .pdf, .text:
+                        Group {
+                            if file.kind == .pdf { PDFPreview(files: files, id: file.id) }
+                            else { TextAttachmentPreview(files: files, id: file.id) }
                         }
+                        .padding(12)
+                        .frame(width: proxy.size.width * 0.8, height: proxy.size.height * 0.8)
+                        .background(Appearance.panel, in: RoundedRectangle(cornerRadius: 12))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -204,15 +207,26 @@ struct AttachmentPreview: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(language.text("关闭", "Close", "閉じる"))
                 .help(language.text("关闭", "Close", "閉じる"))
+                .focusable()
+                .focused($closeFocused)
+                .accessibilityFocused($closeAccessibilityFocused)
                 .padding(.top, 13).padding(.trailing, 14)
             }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .defaultFocus($closeFocused, true)
+        .task {
+            closeFocused = true
+            closeAccessibilityFocused = true
         }
     }
 }
 
 private struct TextAttachmentPreview: View {
     @Environment(\.apertureLanguage) private var language
-    let url: URL
+    let files: AttachmentFiles
+    let id: String
     @State private var content: String?
     @State private var failed = false
 
@@ -220,7 +234,7 @@ private struct TextAttachmentPreview: View {
         Group {
             if let content {
                 ScrollView {
-                    Text(content).font(.system(size: 12, design: .monospaced)).lineSpacing(4)
+                    Text(content).apertureFont(12, design: .monospaced).lineSpacing(4)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(13)
@@ -228,14 +242,14 @@ private struct TextAttachmentPreview: View {
                 .background(Appearance.attachmentTextBackground, in: RoundedRectangle(cornerRadius: 7))
             } else {
                 Text(failed ? language.text("无法读取此文本附件。", "Could not read this text attachment.", "このテキストファイルを読み込めませんでした。") : language.text("正在读取文本…", "Reading text…", "テキストを読み込み中…"))
-                    .font(.system(size: 13)).foregroundStyle(Appearance.muted)
+                    .apertureFont(13).foregroundStyle(Appearance.muted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: url) {
+        .task(id: id) {
             do {
                 content = try await Task.detached(priority: .userInitiated) {
-                    try AttachmentFiles.decodeText(Data(contentsOf: url))
+                    try AttachmentFiles.decodeText(files.data(for: id))
                 }.value
             } catch { failed = true }
         }
@@ -244,7 +258,8 @@ private struct TextAttachmentPreview: View {
 
 private struct PDFPreview: View {
     @Environment(\.apertureLanguage) private var language
-    let url: URL
+    let files: AttachmentFiles
+    let id: String
     @State private var document: PDFDocument?
     @State private var page = 0
     @State private var error = ""
@@ -257,13 +272,13 @@ private struct PDFPreview: View {
                 HStack(spacing: 10) {
                     IconButton(icon: .chevronLeft, label: language.text("上一页", "Previous page", "前のページ"), size: 18) { move(-1) }.disabled(page == 0)
                     Text("\(page + 1) / \(document.pageCount)").monospacedDigit()
-                        .font(.system(size: 13)).foregroundStyle(Appearance.muted)
+                        .apertureFont(13).foregroundStyle(Appearance.muted)
                         .frame(minWidth: 58)
                     IconButton(icon: .chevronRight, label: language.text("下一页", "Next page", "次のページ"), size: 18) { move(1) }.disabled(page + 1 == document.pageCount)
                 }
             } else {
                 Text(error.isEmpty ? language.text("正在加载 PDF…", "Loading PDF…", "PDF を読み込み中…") : error)
-                    .font(.system(size: 13)).foregroundStyle(Appearance.muted)
+                    .apertureFont(13).foregroundStyle(Appearance.muted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -274,14 +289,36 @@ private struct PDFPreview: View {
             move(key.key == .leftArrow ? -1 : 1)
             return .handled
         }
-        .task(id: url) {
-            let data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: url, options: .mappedIfSafe) }.value
-            guard let data, let opened = PDFDocument(data: data) else { error = language.text("无法预览此 PDF。", "Could not preview this PDF.",
-                "この PDF をプレビューできませんでした。"); return }
-            guard !opened.isLocked else { error = language.text("此 PDF 需要密码才能预览。", "This PDF requires a password.", "この PDF を開くにはパスワードが必要です。"); return }
-            guard opened.pageCount > 0 else { error = language.text("无法预览此 PDF。", "Could not preview this PDF.", "この PDF をプレビューできませんでした。"); return }
-            document = opened
-            focused = true
+        .task(id: id) {
+            let task = Task.detached(priority: .userInitiated) { PDFLoad(files: files, id: id) }
+            let opened = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            guard !Task.isCancelled else { return }
+            switch opened {
+            case .failed:
+                error = language.text("无法预览此 PDF。", "Could not preview this PDF.", "この PDF をプレビューできませんでした。")
+            case .locked:
+                error = language.text("此 PDF 需要密码才能预览。", "This PDF requires a password.", "この PDF を開くにはパスワードが必要です。")
+            case .ready(let loaded):
+                document = loaded
+                focused = true
+            }
+        }
+    }
+
+    // Document creation and page inspection finish before PDFView takes ownership.
+    private enum PDFLoad: @unchecked Sendable {
+        case ready(PDFDocument), locked, failed
+
+        init(files: AttachmentFiles, id: String) {
+            guard !Task.isCancelled, let data = try? files.data(for: id), let document = PDFDocument(data: data) else {
+                self = .failed
+                return
+            }
+            if document.isLocked { self = .locked }
+            else if let page = document.page(at: 0) {
+                _ = page.bounds(for: .cropBox)
+                self = .ready(document)
+            } else { self = .failed }
         }
     }
 
@@ -315,32 +352,34 @@ private struct PDFPageView: NSViewRepresentable {
 
 private struct ZoomImage: NSViewRepresentable {
     @Environment(\.apertureLanguage) private var language
-    let url: URL
+    let files: AttachmentFiles
+    let id: String
     let name: String
     let close: () -> Void
 
     func makeNSView(context: Context) -> Stage {
         let stage = Stage()
+        stage.loader = ImagePreviewLoader(files: files, id: id)
         stage.status.stringValue = language.text("正在加载图片…", "Loading image…", "画像を読み込み中…")
+        stage.failure = language.text("无法显示此图片。", "Could not display this image.", "この画像を表示できませんでした。")
         stage.setAccessibilityLabel(name)
         stage.close = close
-        Task { [weak stage] in
-            let data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: url, options: .mappedIfSafe) }.value
-            guard let stage else { return }
-            stage.picture.image = data.flatMap { NSImage(data: $0) }
-            stage.status.stringValue = language.text("无法显示此图片。", "Could not display this image.", "この画像を表示できませんでした。")
-            stage.status.isHidden = stage.picture.image != nil
-            stage.needsLayout = true
-        }
         return stage
     }
 
     func updateNSView(_ view: Stage, context: Context) { view.close = close }
 
+    static func dismantleNSView(_ view: Stage, coordinator: ()) { view.stopLoading() }
+
     final class Stage: NSView {
         let picture = NSImageView()
         let status = NSTextField(labelWithString: "")
         var close: (() -> Void)?
+        fileprivate var loader: ImagePreviewLoader?
+        fileprivate var failure = ""
+        private var imageSize = CGSize.zero
+        private var loadedPixels = 0
+        private var loading: Task<Void, Never>?
         private var scale: CGFloat = 0.86
         private var shift = CGPoint.zero
         private var dragging = false
@@ -369,9 +408,9 @@ private struct ZoomImage: NSViewRepresentable {
         override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
         private var fit: CGSize {
-            guard let size = picture.image?.size, size.width > 0, size.height > 0 else { return .zero }
-            let ratio = min(bounds.width / size.width, bounds.height / size.height)
-            return CGSize(width: size.width * ratio, height: size.height * ratio)
+            guard imageSize.width > 0, imageSize.height > 0 else { return .zero }
+            let ratio = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+            return CGSize(width: imageSize.width * ratio, height: imageSize.height * ratio)
         }
 
         override func layout() {
@@ -383,6 +422,53 @@ private struct ZoomImage: NSViewRepresentable {
             status.sizeToFit()
             status.frame.origin = CGPoint(x: bounds.midX - status.frame.width / 2, y: bounds.midY - status.frame.height / 2)
             window?.invalidateCursorRects(for: self)
+            loadVisibleResolution()
+        }
+
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            needsLayout = true
+        }
+
+        fileprivate func stopLoading() {
+            loading?.cancel()
+            loading = nil
+            loader = nil
+        }
+
+        private func loadVisibleResolution() {
+            guard let loader, loading == nil, bounds.width > 1, bounds.height > 1 else { return }
+            let display = loadedPixels == 0 ? max(bounds.width, bounds.height) : max(fit.width, fit.height) * scale
+            let pixels = Int(ceil(display * (window?.backingScaleFactor ?? 2)))
+            guard pixels > loadedPixels else { return }
+            // Leave headroom so a continuous pinch doesn't request a new decode at every scale step.
+            let target = loadedPixels == 0 ? pixels : max(pixels, loadedPixels * 2)
+            loading = Task { [weak self] in
+                let result = await loader.image(maxPixels: target)
+                guard !Task.isCancelled, let self else { return }
+                loading = nil
+                guard let result else {
+                    loaderFailed()
+                    return
+                }
+                switch result {
+                case let .bitmap(bitmap, fullResolution):
+                    picture.image = NSImage(cgImage: bitmap, size: .zero)
+                    loadedPixels = fullResolution ? Int.max : target
+                case let .native(image):
+                    picture.image = image
+                    loadedPixels = Int.max
+                }
+                if imageSize == .zero { imageSize = picture.image?.size ?? .zero }
+                status.isHidden = true
+                needsLayout = true
+            }
+        }
+
+        private func loaderFailed() {
+            loader = nil
+            if picture.image == nil { status.stringValue = failure }
+            needsLayout = true
         }
 
         override func resetCursorRects() {
@@ -463,5 +549,47 @@ private struct ZoomImage: NSViewRepresentable {
             contain()
             needsLayout = true
         }
+    }
+}
+
+/// Owns the encoded source while the preview is open, including in Private Space.
+private actor ImagePreviewLoader {
+    enum Result: @unchecked Sendable {
+        case bitmap(CGImage, fullResolution: Bool)
+        case native(NSImage)
+    }
+
+    private let files: AttachmentFiles
+    private let id: String
+    private var source: CGImageSource?
+    private var longestEdge = 0
+
+    init(files: AttachmentFiles, id: String) {
+        self.files = files
+        self.id = id
+    }
+
+    func image(maxPixels: Int) -> Result? {
+        if source == nil {
+            guard !Task.isCancelled, let data = try? files.data(for: id) else { return nil }
+            guard let opened = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  CGImageSourceGetCount(opened) == 1,
+                  let properties = CGImageSourceCopyPropertiesAtIndex(opened, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0 else {
+                return NSImage(data: data).map(Result.native)
+            }
+            source = opened
+            longestEdge = max(width, height)
+        }
+        guard !Task.isCancelled, let source else { return nil }
+        let limit = min(longestEdge, maxPixels)
+        let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: limit
+        ] as CFDictionary)
+        return image.map { .bitmap($0, fullResolution: limit == longestEdge) }
     }
 }

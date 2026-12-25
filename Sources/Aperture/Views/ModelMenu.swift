@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ModelMenu: View {
+    @AperturePalette private var palette
     @Environment(\.apertureLanguage) private var language
     let profiles: [Profile]
     let selection: Selection?
@@ -44,7 +45,7 @@ struct ModelMenu: View {
                 Icon(.search, size: 16).foregroundStyle(Appearance.muted)
                 TextField(language.text("搜索模型", "Search models", "モデルを検索"), text: $query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13))
+                    .apertureFont(13)
                     .focused($focused)
                     .onChange(of: query) { _, _ in highlighted = nil }
                     .onSubmit { if let active { choose(active) } }
@@ -66,7 +67,7 @@ struct ModelMenu: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if options.isEmpty {
                             Text(language.text("未找到模型", "No models found", "モデルが見つかりません")).foregroundStyle(Appearance.muted)
-                                .font(.system(size: 13)).padding(9)
+                                .apertureFont(13).padding(9)
                         }
                         ForEach(groups) { group in
                             if showsConnection(group) {
@@ -92,7 +93,6 @@ struct ModelMenu: View {
             }
         }
         .padding(8)
-        .background { PanelMaterial(radius: 17) }
         .onAppear { DispatchQueue.main.async { focused = true } }
     }
 
@@ -102,7 +102,7 @@ struct ModelMenu: View {
 
     private func heading(_ name: String, height: CGFloat) -> some View {
         Text(name)
-            .font(.system(size: 11, weight: .semibold))
+            .apertureFont(11, weight: .semibold)
             .foregroundStyle(Appearance.muted)
             .padding(.horizontal, 9)
             .frame(height: height - 3, alignment: .bottomLeading)
@@ -115,13 +115,16 @@ struct ModelMenu: View {
             HStack(spacing: 8) {
                 Text(option.model).lineLimit(2)
                 Spacer(minLength: 0)
-                if option == selection { Icon(.check, size: 16) }
+                if option == selection {
+                    Icon(.check, size: 16)
+                        .foregroundStyle(palette.style.accent == .aperture ? Appearance.ink : palette.accent)
+                }
             }
-            .font(.system(size: 13))
+            .apertureFont(13)
             .padding(.horizontal, 9)
             .frame(minHeight: 34)
             .contentShape(Rectangle())
-            .background(active ? Appearance.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .background(active ? (palette.style.accent == .aperture ? Appearance.selected : palette.selected) : .clear, in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
         .id(option)

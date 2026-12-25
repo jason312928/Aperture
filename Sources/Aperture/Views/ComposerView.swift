@@ -1,14 +1,27 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct ComposerEdit {
+    let conversationID: String
+    let message: Message
+    var text: String
+}
+
 struct ComposerView: View {
+    @AperturePalette private var palette
     @Environment(\.apertureLanguage) private var language
     let chat: ChatStore
     let draftKey: String
     let focusRequest: Int
+    let available: Bool
+    let sendKey: SendKey
+    let restoreFocus: () -> Void
     let jump: (() -> Void)?
     let send: () -> Void
     let preview: (Attachment) -> Void
+    @Binding var editing: ComposerEdit?
+    let locateEdit: () -> Void
+    let cancelEdit: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var inputHeight = ComposerMetrics.rowHeight
@@ -17,58 +30,98 @@ struct ComposerView: View {
     @State private var dragging = false
     @State private var nativeDrag = false
     @State private var hoveringSend = false
+    @State private var choosingFiles = false
 
     private var text: Binding<String> {
-        Binding(get: { chat.drafts.text(for: draftKey) }, set: { chat.drafts.setText($0, for: draftKey) })
+        if let edit = editing {
+            return Binding(get: { editing?.text ?? edit.text }, set: {
+                if editing?.message.id == edit.message.id { editing?.text = $0 }
+            })
+        }
+        return Binding(get: { chat.drafts.text(for: draftKey) }, set: { chat.drafts.setText($0, for: draftKey) })
     }
 
     var body: some View {
-        let generating = chat.generatingID != nil
-        let items = chat.drafts.items(for: draftKey)
-        let enabled = generating || (!composing && !chat.loading && !chat.drafts.preparing(draftKey) &&
-                                       (!text.wrappedValue.trimmed.isEmpty || !items.isEmpty))
-        let active = typing || dragging || nativeDrag
+        let shape = RoundedRectangle(cornerRadius: ComposerMetrics.cornerRadius)
+        let isEditing = editing != nil
+        let generating = !isEditing && chat.reply != nil
+        let items = isEditing ? (editing?.message.attachments ?? []).map {
+            DraftStore.Item(id: $0.id, name: $0.name, attachment: $0)
+        } : chat.drafts.items(for: draftKey)
+        let ready = !chat.isCompacting && !composing && !chat.loading && chat.activeHistoryReady &&
+            !chat.activeReplyIsUnsaved && (chat.active == nil || chat.selection != nil)
+        let revised = text.wrappedValue.trimmed
+        let enabled = generating || (ready && (!revised.isEmpty || !items.isEmpty) &&
+            (editing.map { !chat.isGenerating && revised != $0.message.content } ?? !chat.drafts.preparing(draftKey)))
+        let receivingFiles = !isEditing && (dragging || nativeDrag)
+        let active = typing || receivingFiles || isEditing
+        let submit = { if enabled { send() } }
         VStack(spacing: 0) {
+            if chat.activeHistoryReady, let queued = chat.active?.queued, !queued.isEmpty { queueBar(queued) }
+            if chat.isCompacting {
+                Text(language.text("正在压缩上下文…", "Compacting context…", "コンテキストを圧縮中…"))
+                    .apertureFont(12).foregroundStyle(palette.muted).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 6)
+            }
+            if !chat.usageNotice.isEmpty {
+                HStack {
+                    Text(chat.usageNotice).apertureFont(12).foregroundStyle(palette.muted)
+                    Spacer()
+                    IconButton(icon: .x, label: language.text("关闭", "Dismiss", "閉じる"), size: 11, width: 22, height: 22) {
+                        chat.usageNotice = ""
+                    }
+                }
+                .padding(.bottom, 4)
+            }
             if !chat.notice.isEmpty {
                 Text(chat.notice)
-                    .font(.system(size: 13)).foregroundStyle(Appearance.danger)
+                    .apertureFont(13).foregroundStyle(Appearance.danger)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 5).padding(.bottom, 10)
                     .transition(Appearance.transition(y: 4))
             }
             VStack(alignment: .leading, spacing: 0) {
+                if isEditing { editBar(enabled: enabled, submit: submit) }
                 if !items.isEmpty {
-                    AttachmentCards(items: items, files: chat.local.attachments, preview: preview) { item in
+                    AttachmentCards(items: items, files: chat.local.attachments, preview: preview, remove: isEditing ? nil : { item in
                         chat.drafts.remove(item, from: draftKey, store: chat.local)
-                    }
-                    .padding(.horizontal, 2).padding(.top, 2).padding(.bottom, 8)
+                    })
+                    .padding(.leading, 5).padding(.top, 2).padding(.bottom, 8)
                     .transition(.opacity)
                 }
-                HStack(alignment: .bottom, spacing: 8) {
-                    NativeComposer(text: text, key: draftKey, focusRequest: focusRequest, send: send,
+                HStack(alignment: .bottom, spacing: 7) {
+                    if !isEditing {
+                        IconButton(icon: .paperclip, label: language.text("添加附件", "Attach files", "ファイルを添付"),
+                                   size: 17, width: 33, height: 33) { choosingFiles = true }
+                        .padding(.bottom, (ComposerMetrics.rowHeight - 33) / 2)
+                        .disabled(chat.loading || !chat.activeHistoryReady || items.count >= AttachmentFiles.maxCount)
+                    }
+                    NativeComposer(text: text, key: editing.map { "edit:\($0.message.id)" } ?? draftKey,
+                                   focusRequest: focusRequest, available: available, sendKey: sendKey, allowsAttachments: !isEditing,
+                                   send: isEditing ? submit : send,
                                    focus: { typing = $0 }, composition: { composing = $0 },
                                    dropTarget: { nativeDrag = $0 }, measure: { inputHeight = $0 },
                                    receive: add, report: { chat.notice = $0 })
-                        .frame(height: inputHeight)
+                        .frame(height: max(isEditing ? 72 : ComposerMetrics.rowHeight, inputHeight), alignment: .top)
+                        .padding(.leading, isEditing ? 8 : 0)
                         .layoutPriority(1)
                     sendButton(generating: generating, enabled: enabled)
                 }
             }
-            .padding(.leading, 22)
-            .padding(.trailing, 6)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 6)
             .background {
-                RoundedRectangle(cornerRadius: 27)
-                    .fill(dragging || nativeDrag ? Appearance.composerDrop : Appearance.canvas.opacity(0.96))
+                shape
+                    .fill(receivingFiles ? Appearance.composerDrop : palette.canvas.opacity(0.96))
                     .shadow(color: Color(hex: 0x18191e, alpha: 0.055), radius: 7, y: 4)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 27)
+                shape
                     .strokeBorder(active ? Appearance.composerFocusedOutline : Appearance.composerOutline)
                     .allowsHitTesting(false)
             }
             .background {
-                RoundedRectangle(cornerRadius: 27)
+                shape
                     .stroke(Appearance.composerHalo, lineWidth: 3)
                     .opacity(active ? 1 : 0)
                     .allowsHitTesting(false)
@@ -80,13 +133,77 @@ struct ComposerView: View {
         }
         .overlay(alignment: .top) {
             if let jump {
-                IconButton(icon: .arrowDown, label: language.text("跳到最新消息", "Jump to latest message", "最新のメッセージへ移動"), size: 18, tone: .glass, radius: 17, action: jump)
-                    .offset(y: -38)
+                IconButton(icon: .arrowDown, label: language.text("跳到最新消息", "Jump to latest message", "最新のメッセージへ移動"),
+                           size: 16, tone: .glass, radius: 17, action: jump)
+                    .offset(y: -40)
                     .transition(Appearance.transition(y: 6, scale: 0.75))
             }
         }
         .animation(reduceMotion ? nil : Appearance.spring, value: jump != nil)
         .animation(reduceMotion ? nil : Appearance.quick, value: chat.notice)
+        .fileImporter(isPresented: $choosingFiles,
+                      allowedContentTypes: [.png, .jpeg, .webP, .gif, .pdf, .text, .sourceCode, .json],
+                      allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): add(urls.map(DraftStore.Input.file))
+            case .failure(let error): chat.notice = error.localizedDescription
+            }
+            restoreFocus()
+        }
+    }
+
+    private func editBar(enabled: Bool, submit: @escaping () -> Void) -> some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 4) {
+                Icon(.pencil, size: 14)
+                Text(language.text("编辑中", "Editing message", "メッセージを編集中"))
+                    .apertureFont(12, weight: .medium)
+                Spacer()
+                IconButton(icon: .search, label: language.text("定位原消息", "Show original message", "元のメッセージを表示"),
+                           size: 15, width: 28, height: 26, action: locateEdit)
+                IconButton(icon: .check, label: language.text("发送编辑", "Send edited message", "編集したメッセージを送信"),
+                           size: 15, width: 28, height: 26, action: submit)
+                    .disabled(!enabled)
+                IconButton(icon: .x, label: language.text("取消编辑", "Cancel edit", "編集をキャンセル"),
+                           size: 14, width: 28, height: 26, action: cancelEdit)
+            }
+            .padding(.horizontal, 8)
+            Rectangle().fill(Appearance.line).frame(height: 1).padding(.horizontal, 3)
+        }
+        .foregroundStyle(palette.muted)
+    }
+
+    private func queueBar(_ queued: [QueuedMessage]) -> some View {
+        HStack(spacing: 7) {
+            let title = language.text("待发送（\(queued.count)）", "Queued (\(queued.count))", "送信待ち（\(queued.count)）")
+            Menu {
+                ForEach(queued, id: \.message.id) { item in
+                    let excerpt = String((item.message.content.isEmpty ? item.message.attachments?.first?.name ?? "" :
+                        item.message.content).prefix(46))
+                    Button(language.text("移除 · \(excerpt)", "Remove · \(excerpt)", "取り消す · \(excerpt)")) {
+                        Task {
+                            do { try await chat.cancelQueued(item.message.id) }
+                            catch { chat.notice = error.localizedDescription }
+                        }
+                    }
+                }
+            } label: { Label(title, systemImage: "clock").apertureFont(11) }
+            .menuStyle(.borderlessButton).fixedSize()
+            if !chat.isGenerating {
+                Button(language.text("继续发送", "Resume queue", "送信を再開"), action: chat.resumeQueue)
+                    .buttonStyle(ApertureButtonStyle())
+                    .apertureFont(11, weight: .medium)
+                    .disabled(!chat.canResumeQueue)
+            }
+            if let history = chat.active, chat.queueNeedsModel(history), !chat.canResumeQueue, !chat.activeReplyIsUnsaved {
+                Text(language.text("请选择替代模型", "Select a replacement model", "代わりのモデルを選択"))
+                    .apertureFont(11)
+                    .foregroundStyle(Appearance.danger)
+            }
+            Spacer()
+        }
+        .foregroundStyle(palette.muted)
+        .padding(.leading, 3).padding(.bottom, 4)
     }
 
     private func sendButton(generating: Bool, enabled: Bool) -> some View {
@@ -94,14 +211,10 @@ struct ComposerView: View {
             if generating { chat.stop() } else { send() }
         } label: {
             ZStack {
-                Circle().fill(Appearance.surface)
-                Circle().fill(LinearGradient(colors: hoveringSend ? [Color(hex: 0x414146), Color(hex: 0x1c1c20), Color(hex: 0x111117)]
-                                                   : [Color(hex: 0x353539), Color(hex: 0x171719), Color(hex: 0x0e0e13)],
-                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .opacity(enabled ? 1 : 0)
-                Circle().strokeBorder(enabled ? Color.black.opacity(0.30) : Appearance.line)
+                Circle().fill(enabled ? (hoveringSend ? palette.primaryHover : palette.primary) : Appearance.field)
+                Circle().strokeBorder(Appearance.line)
                 Icon(generating ? .square : .arrowUp, size: generating ? 14 : 20)
-                    .foregroundStyle(enabled ? Color(hex: 0xfbfbfc) : Appearance.muted)
+                    .foregroundStyle(enabled ? Appearance.primaryLabel : palette.muted)
                     .id(generating)
                     .transition(Appearance.transition(y: 3, scale: 0.60))
             }
@@ -111,8 +224,14 @@ struct ComposerView: View {
                     Circle().stroke(Appearance.pulse.opacity(0.17), lineWidth: 3).padding(-1.5)
                 }
             }
-            .shadow(color: Color.black.opacity(enabled && !generating ? 0.18 : 0), radius: 4, y: 3)
+            .shadow(color: Color.black.opacity(enabled && !generating ? 0.10 : 0), radius: 4, y: 3)
             .contentShape(Circle())
+        }
+        .contextMenu {
+            if generating && !chat.isCompacting {
+                Button(language.text("将草稿加入队列", "Queue follow-up", "下書きを送信待ちに追加"), action: send)
+                    .disabled(text.wrappedValue.trimmed.isEmpty && chat.drafts.items(for: draftKey).isEmpty)
+            }
         }
         .buttonStyle(SendStyle())
         .onHover { hoveringSend = $0 }
@@ -125,6 +244,7 @@ struct ComposerView: View {
     }
 
     private func accept(_ providers: [NSItemProvider]) -> Bool {
+        guard editing == nil else { return false }
         let files = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !files.isEmpty else { return false }
         chat.drafts.beginTransfer(draftKey)
@@ -159,6 +279,7 @@ struct ComposerView: View {
     }
 
     private func add(_ inputs: [DraftStore.Input]) {
+        guard chat.activeHistoryReady else { return }
         chat.drafts.add(inputs, to: draftKey, store: chat.local) {
             if chat.draftKey == draftKey { chat.notice = $0 }
         }

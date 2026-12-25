@@ -13,6 +13,7 @@ struct AIMessage: Encodable, Sendable {
         var data: Data?
         var mediaType: String?
         var filename: String?
+        var byteLength: Int?
     }
 
     let role: Message.Role
@@ -21,39 +22,95 @@ struct AIMessage: Encodable, Sendable {
 }
 
 actor AIWorker {
-    enum Operation: String, Encodable { case chat, models, verify, cancel }
+    enum Operation: String, Encodable { case chat, models, modelSettings, verify, countTokens, cancel }
 
     struct Event: Decodable, Sendable {
-        enum Kind: String, Decodable { case text, reasoning, usage, done, error }
+        enum Kind: String, Decodable { case text, reasoning, usage, searching, sources, telemetry, done, error }
         let id: String
         let type: Kind
         let value: String?
         let models: [CatalogModel]?
         let usage: TokenUsage?
+        var modelSettings: ModelSettings? = nil
+        var sources: [WebSource]? = nil
+        var telemetry: ResponseTelemetry? = nil
+        var count: Int? = nil
+        var retryable: Bool? = nil
+        var contextLimit: Bool? = nil
     }
 
-    private struct Request: Encodable {
+    struct Failure: LocalizedError {
+        let detail: String
+        var retryable = false
+        var contextLimit = false
+        var errorDescription: String? { detail }
+    }
+
+    private struct Request: Encodable, Sendable {
         let id: String
         let operation: Operation
         var profile: AIConnection?
         var model: String?
         var messages: [AIMessage]?
         var language: String?
+        var reasoning: ReasoningSelection?
+        var options: ChatRequestOptions?
     }
 
     private typealias Reply = AsyncThrowingStream<Event, Error>
     private struct Worker {
         let id: UUID
         let process: Process
-        let input: FileHandle
+        let input: InputWriter
         let output: FileHandle
+    }
+
+    private final class InputWriter: @unchecked Sendable {
+        private let queue = DispatchQueue(label: "Aperture.AIWorker.input", qos: .userInitiated)
+        private let pipe: FileHandle
+
+        init(_ pipe: FileHandle) {
+            self.pipe = pipe
+            _ = fcntl(pipe.fileDescriptor, F_SETNOSIGPIPE, 1)
+        }
+
+        func write(_ request: Request, onFailure: @escaping @Sendable () -> Void) {
+            queue.async { [pipe] in
+                var header = request
+                var attachments: [Data] = []
+                if let messages = request.messages {
+                    header.messages = messages.map { message in
+                        var message = message
+                        message.parts = message.parts?.map { part in
+                            guard let data = part.data else { return part }
+                            attachments.append(data)
+                            var part = part
+                            part.byteLength = data.count
+                            part.data = nil
+                            return part
+                        }
+                        return message
+                    }
+                }
+                do {
+                    var line = try JSONEncoder().encode(header)
+                    line.append(10)
+                    // Keep the header and its byte ranges contiguous on the pipe.
+                    try pipe.write(contentsOf: line)
+                    for data in attachments { try pipe.write(contentsOf: data) }
+                } catch { onFailure() }
+            }
+        }
+
+        func close() { queue.async { [pipe] in try? pipe.close() } }
     }
 
     private var worker: Worker?
     private var requests: [String: Reply.Continuation] = [:]
     private var pending = Data()
 
-    func stream(_ operation: Operation, profile: AIConnection, model: String? = nil, messages: [AIMessage]? = nil)
+    func stream(_ operation: Operation, profile: AIConnection, model: String? = nil, messages: [AIMessage]? = nil,
+                reasoning: ReasoningSelection? = nil, options: ChatRequestOptions? = nil)
         throws -> AsyncThrowingStream<Event, Error> {
         try Task.checkCancellation()
         let id = newID()
@@ -63,13 +120,8 @@ actor AIWorker {
         continuation.onTermination = { [weak self] result in
             if case .cancelled = result { Task { await self?.cancel(id) } }
         }
-        do {
-            try write(Request(id: id, operation: operation, profile: profile, model: model, messages: messages,
-                              language: AppLanguage.current.rawValue))
-        } catch {
-            if let worker { disconnected(worker.id) }
-            throw ApertureError("AI Core 连接已断开，可以重试。", "AI Core disconnected. You can try again.", "AI Core との接続が切れました。もう一度お試しください。")
-        }
+        write(Request(id: id, operation: operation, profile: profile, model: model, messages: messages,
+                      language: AppLanguage.current.rawValue, reasoning: reasoning, options: options))
         return stream
     }
 
@@ -79,6 +131,23 @@ actor AIWorker {
         }
         try Task.checkCancellation()
         return []
+    }
+
+    func modelSettings(_ key: ModelSettingsKey) async throws -> ModelSettings? {
+        let connection = AIConnection(kind: key.kind, baseURL: key.baseURL, apiKey: "")
+        for try await event in try stream(.modelSettings, profile: connection, model: key.selection.model) {
+            if let settings = event.modelSettings { return settings }
+        }
+        return nil
+    }
+
+    func count(_ connection: AIConnection, model: String, messages: [AIMessage], generation: GenerationOptions?) async throws -> Int? {
+        for try await event in try stream(.countTokens, profile: connection, model: model, messages: messages,
+                                            options: ChatRequestOptions(generation: generation)) {
+            if let count = event.count { return count }
+        }
+        try Task.checkCancellation()
+        return nil
     }
 
     func verify(_ connection: AIConnection, model: String) async throws {
@@ -113,7 +182,7 @@ actor AIWorker {
 
         let id = UUID()
         let source = stdout.fileHandleForReading
-        worker = Worker(id: id, process: process, input: stdin.fileHandleForWriting, output: source)
+        worker = Worker(id: id, process: process, input: InputWriter(stdin.fileHandleForWriting), output: source)
         let (chunks, receiver) = AsyncStream<Data>.makeStream()
         source.readabilityHandler = { handle in
             let data = handle.availableData
@@ -130,17 +199,18 @@ actor AIWorker {
         }
     }
 
-    private func write(_ request: Request) throws {
-        guard let worker else { throw ApertureError("AI Core 未启动。", "AI Core did not start.", "AI Core が起動していません。") }
-        var line = try JSONEncoder().encode(request)
-        line.append(10)
-        try worker.input.write(contentsOf: line)
+    private func write(_ request: Request) {
+        guard let worker else { return }
+        let id = worker.id
+        worker.input.write(request) { [weak self] in
+            Task { await self?.disconnected(id) }
+        }
     }
 
     private func cancel(_ id: String) {
         guard let continuation = requests.removeValue(forKey: id) else { return }
         continuation.finish(throwing: CancellationError())
-        try? write(Request(id: id, operation: .cancel))
+        write(Request(id: id, operation: .cancel))
     }
 
     private func receive(_ data: Data, workerID: UUID) {
@@ -152,7 +222,7 @@ actor AIWorker {
             guard let event = try? JSONDecoder().decode(Event.self, from: pending[start..<newline]),
                   let continuation = requests[event.id] else { continue }
             switch event.type {
-            case .text, .reasoning, .usage:
+            case .text, .reasoning, .usage, .searching, .sources, .telemetry:
                 continuation.yield(event)
             case .done:
                 requests.removeValue(forKey: event.id)
@@ -160,23 +230,29 @@ actor AIWorker {
                 continuation.finish()
             case .error:
                 requests.removeValue(forKey: event.id)
-                continuation.finish(throwing: event.value.map(ApertureError.init) ??
-                    ApertureError("请求失败，请检查 API 设置。", "The request failed. Check API Connections.", "リクエストに失敗しました。API 接続の設定を確認してください。"))
+                let detail = event.value ?? AppLanguage.current.text("请求失败，请检查 API 设置。",
+                    "The request failed. Check API Connections.", "リクエストに失敗しました。API 接続を確認してください。")
+                continuation.finish(throwing: Failure(detail: detail, retryable: event.retryable == true,
+                                                      contextLimit: event.contextLimit == true))
             }
         }
         if start != pending.startIndex { pending.removeSubrange(..<start) }
     }
 
+    func shutdown() {
+        if let worker { disconnected(worker.id) }
+    }
+
     private func disconnected(_ id: UUID) {
         guard let worker, worker.id == id else { return }
         worker.output.readabilityHandler = nil
-        try? worker.input.close()
         if worker.process.isRunning { worker.process.terminate() }
+        worker.input.close()
         self.worker = nil
         pending.removeAll()
         for continuation in requests.values {
-            continuation.finish(throwing: ApertureError("AI Core 连接已断开，可以重试。", "AI Core disconnected. You can try again.",
-                "AI Core との接続が切れました。もう一度お試しください。"))
+            continuation.finish(throwing: Failure(detail: AppLanguage.current.text("AI Core 连接已断开，可以重试。",
+                "AI Core disconnected. You can try again.", "AI Core との接続が切れました。もう一度お試しください。"), retryable: true))
         }
         requests.removeAll()
     }

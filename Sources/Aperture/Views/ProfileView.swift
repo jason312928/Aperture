@@ -9,9 +9,20 @@ struct ProfileView: View {
 
     @Environment(\.apertureLanguage) private var language
     @State private var period = UsagePeriod.month
+    @State private var records: [UsageRecord] = []
+    @State private var loadedRange: Range<Date>?
+    @State private var usageError = ""
+
+    private struct UsageRequest: Equatable {
+        let range: Range<Date>
+        let revision: Int
+    }
+    @State private var page: UsagePage?
     @State private var editingName = false
     @State private var draftName = ""
     @FocusState private var nameFocused: Bool
+    @FocusState private var closeFocused: Bool
+    @AccessibilityFocusState private var closeAccessibilityFocused: Bool
 
     private var wide: Bool { width >= 650 }
     private var compact: Bool { width <= 480 }
@@ -22,16 +33,62 @@ struct ProfileView: View {
         VStack(spacing: 0) {
             profileHeader
             Rectangle().fill(Appearance.edge).frame(height: 1)
-            ScrollView {
-                TimelineView(.everyMinute) { _ in
-                    let report = UsageReport(records: chat.usage, days: period.rawValue,
-                                             activityWeeks: activityWeeks)
+            if !usageError.isEmpty {
+                Text(usageError).font(.caption)
+                    .foregroundStyle(Appearance.danger)
+                    .padding(.horizontal, padding).padding(.top, 8)
+            }
+            if let page {
+                ScrollView {
+                    usagePage(page)
+                        .padding(.horizontal, padding).padding(.vertical, 16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                overview
+            }
+        }
+        .frame(height: height)
+        .modifier(AperturePanelStyle(compact: compact))
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .defaultFocus($closeFocused, true)
+        .task {
+            closeFocused = true
+            closeAccessibilityFocused = true
+        }
+        .background {
+            TimelineView(.everyMinute) { context in
+                let range = usageRange(at: context.date)
+                Color.clear.task(id: UsageRequest(range: range, revision: chat.usageRevision)) {
+                    usageError = ""
+                    do {
+                        let result = try await chat.local.usageRecords(in: range)
+                        guard !Task.isCancelled else { return }
+                        records = result
+                        loadedRange = range
+                    } catch {
+                        if !Task.isCancelled { usageError = error.localizedDescription }
+                    }
+                }
+            }
+        }
+        .background { WindowEscapeHandler(handle: dismiss).accessibilityHidden(true) }
+    }
+
+    private var overview: some View {
+        ScrollView {
+            TimelineView(.everyMinute) { context in
+                    let report = UsageReport(records: records, days: period.rawValue,
+                                             activityWeeks: activityWeeks, now: context.date)
                     VStack(alignment: .leading, spacing: compact ? 20 : 17) {
-                        UsageOverview(report: report, period: $period, compact: compact, loading: chat.loading)
+                        UsageOverview(report: report, period: $period, compact: compact, loading: chat.loading || (loadedRange != usageRange(at: context.date) && usageError.isEmpty))
                         ActivityHeatmap(report: report, availableWidth: width - 2 * padding)
                         if report.totals.requests > 0 {
                             UsageReportView(report: report, period: period, wide: wide)
                         }
+                        UsageTools(records: periodRecords, preferences: preferences, page: $page)
                         reportNote
                     }
                     .padding(.horizontal, padding)
@@ -39,11 +96,41 @@ struct ProfileView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .scrollBounceBehavior(.basedOnSize)
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var periodRecords: [UsageRecord] {
+        let calendar = Calendar.current
+        let start = calendar.date(byAdding: .day, value: 1 - period.rawValue, to: calendar.startOfDay(for: .now)) ?? .distantPast
+        return records.filter { $0.date >= start }
+    }
+
+    private func usageRange(at date: Date) -> Range<Date> {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: date)
+        let week = calendar.dateInterval(of: .weekOfYear, for: today)?.start ?? today
+        let reportStart = calendar.date(byAdding: .day, value: 1 - period.rawValue, to: today) ?? today
+        let activityStart = calendar.date(byAdding: .weekOfYear, value: 1 - activityWeeks, to: week) ?? week
+        let monthStart = calendar.dateInterval(of: .month, for: today)?.start ?? today
+        let end = calendar.date(byAdding: .day, value: 1, to: today) ?? .distantFuture
+        return min(reportStart, activityStart, monthStart)..<end
+    }
+
+    private func usagePage(_ page: UsagePage) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 6) {
+                IconButton(icon: .chevronLeft, label: language.text("返回", "Back", "戻る"), size: 14, width: 25, height: 27) {
+                    self.page = nil
+                }
+                Text(page.title(language)).apertureFont(17, weight: .semibold).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+            }
+            switch page {
+            case .details: UsageDetailsPage(records: periodRecords, rates: preferences.usageRates)
+            case .budget: UsageBudgetPage(chat: chat, preferences: preferences, records: records)
+            case .evaluation: BatchEvaluationView(chat: chat)
+            }
         }
-        .frame(height: height)
-        .modifier(AperturePanelStyle(compact: compact))
-        .background { WindowEscapeHandler(handle: dismiss).accessibilityHidden(true) }
     }
 
     private var profileHeader: some View {
@@ -51,13 +138,13 @@ struct ProfileView: View {
             ProfileAvatar(name: preferences.displayName, size: compact ? 36 : 42)
             VStack(alignment: .leading, spacing: 2) {
                 Text(language.text("个人档案", "Your profile", "プロフィール"))
-                    .font(.system(size: 11, weight: .medium))
+                    .apertureFont(11, weight: .medium)
                     .foregroundStyle(Appearance.muted)
                     .accessibilityAddTraits(.isHeader)
                 if editingName {
                     TextField(language.text("显示名称", "Display name", "表示名"), text: $draftName)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 14, weight: .medium))
+                        .apertureFont(14, weight: .medium)
                         .padding(.horizontal, 8)
                         .frame(height: 29)
                         .modifier(SettingsFieldStyle())
@@ -68,7 +155,7 @@ struct ProfileView: View {
                         }
                 } else {
                     Text(preferences.displayName.trimmed.isEmpty ? "Aperture" : preferences.profileName)
-                        .font(.system(size: compact ? 20 : 24, weight: .semibold))
+                        .apertureFont(compact ? 20 : 24, weight: .semibold)
                         .tracking(-0.45)
                         .lineLimit(1)
                 }
@@ -86,6 +173,9 @@ struct ProfileView: View {
             Rectangle().fill(Appearance.edge).frame(width: 1, height: 19).accessibilityHidden(true)
             IconButton(icon: .x, label: language.text("关闭", "Close", "閉じる"),
                        size: 16, width: 30, height: 30, action: close)
+                .focusable()
+                .focused($closeFocused)
+                .accessibilityFocused($closeAccessibilityFocused)
         }
         .padding(.horizontal, padding)
         .frame(height: compact ? 65 : 71)
@@ -101,7 +191,7 @@ struct ProfileView: View {
             HStack(spacing: 5) {
                 Icon(.pencil, size: 14)
                 if !compact {
-                    Text(title).font(.system(size: 11, weight: .medium))
+                    Text(title).apertureFont(11, weight: .medium)
                 }
             }
             .foregroundStyle(Appearance.muted)
@@ -117,13 +207,14 @@ struct ProfileView: View {
         Text(language.text("统计从 v0.1.0 开始，包含重试。删除对话后，用量记录仍会保留。",
                            "Tracking starts with v0.1.0 and includes retries. Usage records remain when you delete a conversation.",
                            "使用量はバージョン 0.1.0 から、再試行を含めて記録します。チャットを削除しても使用量の記録は残ります。"))
-            .font(.system(size: 10))
+            .apertureFont(10)
             .foregroundStyle(Appearance.muted)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private func dismiss() -> Bool {
         if editingName { editingName = false }
+        else if page != nil { page = nil }
         else { close() }
         return true
     }

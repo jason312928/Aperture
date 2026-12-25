@@ -17,6 +17,7 @@ enum ModelCapability: String, Codable, CaseIterable, Sendable {
 struct CatalogModel: Decodable, Sendable {
     let id: String
     let capabilities: Set<ModelCapability>
+    let contextWindow: Int?
 }
 
 struct ModelGroup: Identifiable {

@@ -24,6 +24,7 @@ struct UsageReportView: View {
     let period: UsagePeriod
     let wide: Bool
 
+    @Environment(\.apertureStyle) private var style
     @Environment(\.apertureLanguage) private var language
 
     var body: some View {
@@ -62,14 +63,14 @@ struct UsageReportView: View {
             .chartXAxis {
                 AxisMarks(values: axisDates) { _ in
                     AxisValueLabel(format: .dateTime.month(.defaultDigits).day().locale(language.locale), anchor: .top)
-                        .font(.system(size: 10))
+                        .font(style.typography(10))
                         .foregroundStyle(Appearance.muted)
                 }
             }
             .chartYAxis {
                 AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
                     AxisGridLine().foregroundStyle(Appearance.edge)
-                    AxisValueLabel().font(.system(size: 10)).foregroundStyle(Appearance.muted)
+                    AxisValueLabel().font(style.typography(10)).foregroundStyle(Appearance.muted)
                 }
             }
             .frame(height: 94)
@@ -109,11 +110,11 @@ struct UsageReportView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(model.id.name)
-                        .font(.system(size: 12, weight: .semibold))
+                        .apertureFont(12, weight: .semibold)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text(model.id.provider.providerName(in: language))
-                        .font(.system(size: 10))
+                        .apertureFont(10)
                         .foregroundStyle(Appearance.muted)
                         .lineLimit(1)
                 }
@@ -123,7 +124,7 @@ struct UsageReportView: View {
                     if let tokens = model.totals.tokens {
                         let count = number(tokens)
                         Text(language.text("\(count) tokens", "\(count) tokens", "\(count) トークン"))
-                            .font(.system(size: 11, weight: .medium))
+                            .apertureFont(11, weight: .medium)
                             .monospacedDigit()
                             .lineLimit(1)
                             .fixedSize()
@@ -131,7 +132,7 @@ struct UsageReportView: View {
                     Text(language.text("\(requests) 次请求",
                                        "\(requests) \(model.totals.requests == 1 ? "request" : "requests")",
                                        "リクエスト \(requests) 件"))
-                        .font(.system(size: 10))
+                        .apertureFont(10)
                         .foregroundStyle(Appearance.muted)
                         .fixedSize()
                 }
@@ -150,7 +151,7 @@ struct UsageReportView: View {
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 14, weight: .semibold))
+            .apertureFont(14, weight: .semibold)
             .accessibilityAddTraits(.isHeader)
     }
 

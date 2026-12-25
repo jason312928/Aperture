@@ -20,6 +20,8 @@ final class DraftStore {
         }
     }
 
+    @ObservationIgnored var didChange: ((String) -> Void)?
+    private var closed = false
     private var texts: [String: String] = [:]
     private var transfers: [String: Int] = [:]
     private var files: [String: [Item]] = [:]
@@ -27,8 +29,24 @@ final class DraftStore {
 
     func text(for key: String) -> String { texts[key, default: ""] }
     func setText(_ text: String, for key: String) {
+        guard !closed else { return }
+        guard text != self.text(for: key) else { return }
         texts[key] = text.isEmpty ? nil : text
+        didChange?(key)
     }
+    func snapshot(for key: String) -> SavedDraft? {
+        let text = text(for: key)
+        let attachments = items(for: key).compactMap(\.attachment)
+        return text.isEmpty && attachments.isEmpty ? nil : SavedDraft(text: text, attachments: attachments)
+    }
+
+    func restore(_ saved: [String: SavedDraft]) {
+        for (key, draft) in saved where texts[key] == nil && files[key] == nil {
+            texts[key] = draft.text
+            files[key] = draft.attachments.map { Item(id: $0.id, name: $0.name, attachment: $0) }
+        }
+    }
+
     func items(for key: String) -> [Item] { files[key, default: []] }
     func preparing(_ key: String) -> Bool {
         transfers[key, default: 0] > 0 || items(for: key).contains { $0.attachment == nil }
@@ -40,9 +58,10 @@ final class DraftStore {
         else { transfers[key, default: 0] -= 1 }
     }
 
-    func clear(_ key: String) {
+    func clear(_ key: String, notify: Bool = true) {
         texts.removeValue(forKey: key)
         files.removeValue(forKey: key)
+        if notify { didChange?(key) }
     }
 
     func discard(_ key: String, store: LocalStore) {
@@ -53,13 +72,26 @@ final class DraftStore {
         }
     }
 
+    func close(store: LocalStore) async {
+        closed = true
+        let attachments = files.values.flatMap { $0.compactMap(\.attachment) }
+        files.removeAll()
+        texts.removeAll()
+        transfers.removeAll()
+        let pending = Array(imports.values)
+        for task in pending { task.cancel() }
+        for task in pending { await task.value }
+        for attachment in attachments { try? await store.removeAttachment(attachment.id) }
+    }
+
     func remove(_ item: Item, from key: String, store: LocalStore) {
         files[key]?.removeAll { $0.id == item.id }
+        didChange?(key)
         if let file = item.attachment { Task { try? await store.removeAttachment(file.id) } }
     }
 
     func add(_ inputs: [Input], to key: String, store: LocalStore, report: @escaping (String) -> Void) {
-        guard !inputs.isEmpty else { return }
+        guard !closed, !inputs.isEmpty else { return }
         let count = max(0, AttachmentFiles.maxCount - items(for: key).count)
         let pending = inputs.prefix(count).map { (Item(id: newID(), name: $0.name), $0) }
         files[key, default: []].append(contentsOf: pending.map(\.0))
@@ -94,6 +126,7 @@ final class DraftStore {
                     }
                     if let index = self.files[key]?.firstIndex(where: { $0.id == item.id }) {
                         self.files[key]?[index].attachment = saved
+                        self.didChange?(key)
                     } else {
                         try? await store.removeAttachment(saved.id)
                     }

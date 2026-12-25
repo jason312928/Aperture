@@ -21,17 +21,17 @@ enum Appearance {
                 blue: Double(value & 255) / 255, alpha: alpha)
     }
 
-    private static func inkValue(dark: Bool) -> UInt32 { dark ? 0xeeeaf0 : 0x171719 }
+    static func inkValue(dark: Bool) -> UInt32 { dark ? 0xeeeaf0 : 0x171719 }
     private static func mutedValue(dark: Bool) -> UInt32 { dark ? 0xaaa6ae : 0x52565e }
 
-    static func nativeInk(dark: Bool) -> NSColor { solidColor(inkValue(dark: dark)) }
+    static func canvasValue(dark: Bool) -> UInt32 { dark ? 0x202023 : 0xffffff }
     static func nativeMuted(dark: Bool) -> NSColor { solidColor(mutedValue(dark: dark)) }
 
     private static func adaptive(_ light: UInt32, _ dark: UInt32, alpha: Double = 1) -> Color {
         Color(nsColor: adaptiveColor(light, dark, alpha: alpha))
     }
 
-    static let canvasColor = adaptiveColor(0xffffff, 0x202023)
+    static let canvasColor = adaptiveColor(canvasValue(dark: false), canvasValue(dark: true))
     static let canvas = Color(nsColor: canvasColor)
     static let ink = adaptive(inkValue(dark: false), inkValue(dark: true))
     static let muted = adaptive(mutedValue(dark: false), mutedValue(dark: true))
@@ -43,7 +43,6 @@ enum Appearance {
     static let field = adaptive(0xf7f9fd, 0x353239, alpha: 0.54)
     static let panel = adaptive(0xedf0f3, 0x312e34, alpha: 0.88)
     static let backdrop = adaptive(0x18212e, 0x000000, alpha: 0.16)
-    static let accent = adaptive(0x26272b, 0xe4dbe7)
     static let danger = adaptive(0x9b3544, 0xffbac0)
     static let pulse = adaptive(0xa73991, 0xd58bc2)
     static let modal = adaptive(0xfbfbfc, 0x29272c)
@@ -108,19 +107,16 @@ struct ApertureMark: View {
     var size: CGFloat = 21
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            ring(x: 0.235, y: 0.03)
-            ring(x: 0.02, y: 0.42)
-            ring(x: 0.45, y: 0.42)
+        Path { mark in
+            let diameter = size * 0.49
+            for center in [CGPoint(x: 0.50, y: 0.30), CGPoint(x: 0.29, y: 0.70), CGPoint(x: 0.71, y: 0.70)] {
+                mark.addEllipse(in: CGRect(x: center.x * size - diameter / 2, y: center.y * size - diameter / 2,
+                                           width: diameter, height: diameter))
+            }
         }
+        .stroke(lineWidth: size * 0.08)
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-    }
-
-    private func ring(x: CGFloat, y: CGFloat) -> some View {
-        Circle().strokeBorder(lineWidth: size * 0.085)
-            .frame(width: size * 0.53, height: size * 0.53)
-            .offset(x: size * x, y: size * y)
     }
 }
 
@@ -138,6 +134,7 @@ struct ApertureButtonStyle: ButtonStyle {
     private struct StyledLabel: View {
         let style: ApertureButtonStyle
         let configuration: Configuration
+        @AperturePalette private var palette
         @Environment(\.isEnabled) private var enabled
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var hover = false
@@ -148,7 +145,9 @@ struct ApertureButtonStyle: ButtonStyle {
             case .glass: Appearance.glass(hover: hover && enabled)
             case .outline: hover && enabled ? Appearance.selected : .clear
             case .muted: style.dark ? Appearance.sidebarSelected : Appearance.raised
-            case .primary: style.dark ? Color(hex: 0xe1d6df) : (hover && enabled ? Appearance.primaryHover : Appearance.primary)
+            case .primary:
+                style.dark && palette.style.accent == .aperture ? Color(hex: 0xe1d6df)
+                    : (hover && enabled ? palette.primaryHover : palette.primary)
             case .danger: Color(hex: 0xbd3545, alpha: hover && enabled ? 0.18 : 0.10)
             }
         }

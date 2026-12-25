@@ -22,7 +22,7 @@
 
 连接自己的模型 API，在原生 macOS 窗口中阅读资料、整理长对话。敏感会话可以移入本机加密的隐私空间，用 Touch ID 解锁。
 
-> 以下介绍包含开发版功能。GitHub Releases 目前提供 **v0.1.1**，支持模型连接、附件、流式回复、历史搜索和用量概览。
+> 要使用隐私空间、联网搜索和上下文压缩，请[从当前 `main` 分支构建](#从源码构建)。[下载 v0.1.1](https://github.com/jason312928/Aperture/releases/tag/v0.1.1) 可使用模型连接、附件、流式回复、历史搜索和用量概览。
 
 ![Aperture 对话窗口，展示会话历史、文本附件和 Markdown 表格](assets/screenshots/conversation.webp)
 
