@@ -161,7 +161,8 @@ final class ChatStore {
 
     var modelSettingsKey: ModelSettingsKey? {
         guard let selection, let profile = profiles.first(where: { $0.id == selection.profileId }) else { return nil }
-        return ModelSettingsKey(selection: selection, kind: profile.kind, baseURL: profile.baseURL)
+        return ModelSettingsKey(selection: selection, kind: profile.kind, baseURL: profile.baseURL,
+                                reasoningHints: profile.hints(for: selection.model))
     }
 
     var modelSettings: ModelSettings? { modelSettingsKey.flatMap { modelSettingsCache[$0] } }
@@ -896,6 +897,7 @@ final class ChatStore {
                         history: effective, end: contextEnd, search: search, purpose: .chat)
                 }
                 var answer = live.finish(status: result.status, error: result.detail)
+                if !result.files.isEmpty { answer.attachments = result.files }
                 answer.usageRecordID = result.record?.id
                 if result.status == .complete, let tokens = live.usage?.inputTokens {
                     answer.contextInput = ContextInput(selection: selection, tokens: tokens)

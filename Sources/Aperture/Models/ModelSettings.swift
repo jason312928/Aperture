@@ -50,4 +50,5 @@ struct ModelSettingsKey: Hashable, Sendable {
     let selection: Selection
     let kind: ProviderKind
     let baseURL: String
+    var reasoningHints: ReasoningHints? = nil
 }

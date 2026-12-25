@@ -18,6 +18,13 @@ struct CatalogModel: Decodable, Sendable {
     let id: String
     let capabilities: Set<ModelCapability>
     let contextWindow: Int?
+    var reasoningHints: ReasoningHints? = nil
+}
+
+struct ReasoningHints: Codable, Hashable, Sendable {
+    var enabled: Bool
+    var efforts: [String]?
+    var parameter: String?
 }
 
 struct ModelGroup: Identifiable {

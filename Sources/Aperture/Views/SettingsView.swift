@@ -622,13 +622,14 @@ struct SettingsView: View {
         let models = ModelIDs.unique(profile.models).filter { !$0.isEmpty }
         return ProfileDraft(id: profile.id, kind: profile.kind, baseURL: profile.baseURL, name: profile.name,
                             models: models, modelCapabilities: profile.modelCapabilities ?? [:],
-                            modelContextWindows: profile.modelContextWindows ?? [:], requireTouchID: profile.requireTouchID == true)
+                            modelReasoning: profile.modelReasoning ?? [:], modelContextWindows: profile.modelContextWindows ?? [:], requireTouchID: profile.requireTouchID == true)
     }
 
     private func clearDiscovery() {
         feedback = nil
         discovered = []
         draft.modelCapabilities = sameEndpoint ? current?.modelCapabilities ?? [:] : [:]
+        draft.modelReasoning = sameEndpoint ? current?.modelReasoning ?? [:] : [:]
         draft.modelContextWindows = sameEndpoint ? current?.modelContextWindows ?? [:] : [:]
     }
 
@@ -707,6 +708,7 @@ struct SettingsView: View {
             var capabilities = draft.modelCapabilities
             for model in result {
                 capabilities[model.id] = model.capabilities.isEmpty ? nil : model.capabilities
+                draft.modelReasoning[model.id] = model.reasoningHints
                 if let limit = model.contextWindow { draft.modelContextWindows[model.id] = limit }
             }
             draft.modelCapabilities = capabilities

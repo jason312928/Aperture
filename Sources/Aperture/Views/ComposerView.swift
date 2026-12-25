@@ -142,7 +142,7 @@ struct ComposerView: View {
         .animation(reduceMotion ? nil : Appearance.spring, value: jump != nil)
         .animation(reduceMotion ? nil : Appearance.quick, value: chat.notice)
         .fileImporter(isPresented: $choosingFiles,
-                      allowedContentTypes: [.png, .jpeg, .webP, .gif, .pdf, .text, .sourceCode, .json],
+                      allowedContentTypes: [.png, .jpeg, .webP, .gif, .pdf, .text, .sourceCode, .json, .heic, .tiff] + OfficeDocument.types.keys.compactMap { UTType(filenameExtension: $0) },
                       allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): add(urls.map(DraftStore.Input.file))

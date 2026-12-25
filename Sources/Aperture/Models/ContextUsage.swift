@@ -17,7 +17,7 @@ struct ContextUsage: Sendable {
         }
         for file in attachments {
             if Task.isCancelled { break }
-            if file.kind == .text, let text = try? files.contextText(for: file) {
+            if (file.kind == .text || file.kind == .office), let text = try? files.contextText(for: file) {
                 tokens += Self.estimate(text)
             } else {
                 excludedAttachments = true

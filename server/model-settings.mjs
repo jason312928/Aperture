@@ -22,27 +22,48 @@ for (const [endpoint] of Object.values(endpoints)) {
   }).sort((a, b) => b.path.length - a.path.length))
 }
 
-function connectToRegistry({ kind, baseURL }, model) {
+// Keep the original ID for routing. Strip provider prefixes and route tags for lookup only.
+function connectToRegistry({ kind, baseURL, reasoningHints: hints }, model) {
   const [endpoint, fallback] = endpoints[kind]
   const url = new URL(baseURL)
   const provider = providerEndpoints.get(endpoint).find(({ origin, path }) =>
     url.origin === origin && (url.pathname === path || url.pathname.startsWith(path + '/')))
-  const preset = registry.findModel(model)
+  const name = model.split('/').at(-1).replace(/^~/, '').split(':')[0].toLowerCase()
+  const familyID = /^(gpt-|gemini-|o[134](?:-|$))/.test(name)
+  const preset = registry.findModel(model) ?? (familyID ? registry.findModel(name) : undefined)
   const override = provider && registry.findOverride(provider.id, model)
   const contract = override?.reasoningContracts?.[endpoint]
-  const inferred = !preset && inferReasoningMembership(model) ? inferReasoningControls(model) : undefined
-  const support = contract?.support ?? preset?.reasoning ?? (inferred && {
-    controls: inferred, ...deriveLegacyReasoningFields(inferred)
-  })
+  const media = /(?:^|[-_.])(image|images|imagen|tts|audio|live|embedding|embeddings|realtime|video|robotics|transcribe|moderation)(?:[-_.]|$)/.test(name)
+  const gpt = /^(?:gpt-(?:[5-9]|[1-9]\d+)(?:[.-]|$)|o[134](?:-|$))/.test(name)
+  const gemini = /^gemini-/.test(name) && !/^gemini-[12](?:[.-]|$)/.test(name)
   const format = provider?.config.reasoningFormat
+  let support = contract?.support ?? preset?.reasoning
+  if (!support && !preset && !media && kind !== 'anthropic') {
+    const id = familyID ? name : model
+    const inferred = inferReasoningMembership(id) ? inferReasoningControls(id) : undefined
+    if (inferred?.length) support = { controls: inferred, ...deriveLegacyReasoningFields(inferred) }
+    else if (gpt || gemini || hints?.parameter || (hints?.enabled && (format || kind === 'openai'))) {
+      support = { wireDialect: 'effort', supportedEfforts: ['low', 'medium', 'high'] }
+    }
+  }
+  if (hints?.efforts && !media && kind !== 'anthropic' && !contract?.support) {
+    support = { wireDialect: 'effort', supportedEfforts: hints.efforts }
+  }
+  if (hints?.enabled === false || media) support = undefined
   const defaultFormat = REASONING_FORMAT_PROFILES[format?.type ?? fallback]
   const wire = {
     ...selectFormatWire(defaultFormat, support?.wireDialect),
     ...format?.wire,
     ...contract?.wire
   }
-  // For a custom Chat Completions URL, only assume the OpenAI wire for OpenAI models.
-  const compatible = kind !== 'openai-compatible' || format || contract?.wire || preset?.ownedBy === 'openai'
+  // An unregistered gateway can still advertise the request dialect in /models.
+  const compatible = kind !== 'openai-compatible' || format || contract?.wire ||
+    preset?.ownedBy === 'openai' || gpt || gemini || hints?.parameter || hints?.efforts
+  if (kind === 'openai-compatible' && !format && !contract?.wire && hints?.parameter === 'reasoning') {
+    wire.effort = { operations: [{ target: 'reasoning.effort', value: { source: 'effort' } }] }
+    wire.off = { operations: [{ target: 'reasoning.enabled', value: { source: 'literal', value: false } }] }
+    delete wire.auto
+  }
   return {
     kind,
     contextWindow: override?.contextWindow ?? preset?.contextWindow,

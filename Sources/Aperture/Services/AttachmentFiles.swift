@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import PDFKit
 import UniformTypeIdentifiers
 
 struct AttachmentFiles: Sendable {
@@ -106,7 +107,8 @@ struct AttachmentFiles: Sendable {
     }
 
     private static func textPart(_ file: Attachment, data: Data) throws -> String {
-        try "附件「\(file.name)」\n\(decodeText(data))"
+        let text = try file.kind == .office ? OfficeDocument.text(data, ext: (file.name as NSString).pathExtension.lowercased()) : decodeText(data)
+        return "附件「\(file.name)」\n\(text)"
     }
 
     func modelMessages(_ messages: [Message]) throws -> [AIMessage] {
@@ -115,7 +117,8 @@ struct AttachmentFiles: Sendable {
             try Task.checkCancellation()
             if message.content.trimmed.isEmpty && (message.attachments ?? []).isEmpty { return nil }
             guard message.role == .user, let attachments = message.attachments, !attachments.isEmpty else {
-                return AIMessage(role: message.role, content: message.content)
+                let names = (message.attachments ?? []).map { "[Attachment: " + $0.name + "]" }
+                return AIMessage(role: message.role, content: ([message.content] + names).joined(separator: "\n"))
             }
             var parts: [AIMessage.Part] = message.content.trimmed.isEmpty ? [] : [.init(type: "text", text: message.content)]
             for file in attachments {
@@ -128,7 +131,7 @@ struct AttachmentFiles: Sendable {
                 }
                 let data = try data(for: file.id)
                 switch metadata.kind {
-                case .text:
+                case .text, .office:
                     parts.append(try .init(type: "text", text: Self.textPart(metadata, data: data)))
                 case .image:
                     parts.append(.init(type: "image", data: data, mediaType: metadata.mediaType))
@@ -137,6 +140,30 @@ struct AttachmentFiles: Sendable {
                 }
             }
             return AIMessage(role: message.role, parts: parts)
+        }
+    }
+
+    static func pdfTextFallback(_ messages: [AIMessage]) throws -> [AIMessage] {
+        try messages.map { message in
+            var result = message
+            result.parts = try message.parts?.map { part in
+                guard part.mediaType == "application/pdf", let data = part.data else { return part }
+                let unreadable = ApertureError("服务商不接受 PDF，且部分页面无法提取文字。请改用支持 PDF 的模型或上传页面截图。",
+                    "PDF rejected and some pages have no readable text. Use a PDF model or attach screenshots.",
+                    "PDF が拒否され、一部のページからテキストを抽出できません。PDF 対応モデルまたはスクリーンショットを使用してください。")
+                guard let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0, pdf.allowsCopying else { throw unreadable }
+                var value = "PDF (text only, graphics and layout omitted): " + (part.filename ?? "") + "\n"
+                var remaining = maxText
+                for index in 0..<pdf.pageCount {
+                    try Task.checkCancellation()
+                    guard let text = pdf.page(at: index)?.string?.trimmed, !text.isEmpty else { throw unreadable }
+                    remaining -= text.utf8.count + 1
+                    guard remaining >= 0 else { throw ApertureError("PDF 提取文字超过 512 KB，请拆分。", "PDF text exceeds 512 KB. Split the file.", "PDF テキストが 512 KB を超えています。分割してください。") }
+                    value += text + "\n"
+                }
+                return AIMessage.Part(type: "text", text: value)
+            }
+            return result
         }
     }
 
@@ -174,12 +201,16 @@ struct AttachmentFiles: Sendable {
         if (hint == "application/pdf" || ext == "pdf"), data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil {
             return (.pdf, "application/pdf")
         }
+        if let type = OfficeDocument.types[ext] {
+            _ = try OfficeDocument.text(data, ext: ext)
+            return (.office, type)
+        }
         if Self.textExtensions.contains(ext) || hint.hasPrefix("text/") {
             _ = try Self.decodeText(data)
             return (.text, "text/plain")
         }
-        throw ApertureError("「\(name)」格式暂不支持。可以添加 PNG、JPEG、WebP、GIF、PDF 或纯文本文件。", "“\(name)” has an unsupported format. Use PNG, JPEG, WebP, GIF, PDF, or plain text.",
-            "「\(name)」の形式には対応していません。PNG、JPEG、WebP、GIF、PDF、またはテキストファイルを追加してください。")
+        throw ApertureError("「\(name)」格式暂不支持。可以添加 PNG、JPEG、WebP、GIF、XLSX、DOCX、PPTX、PDF 或纯文本文件。", "“\(name)” has an unsupported format. Use PNG, JPEG, WebP, GIF, XLSX, DOCX, PPTX, PDF, or plain text.",
+            "「\(name)」の形式には対応していません。PNG、JPEG、WebP、GIF、XLSX、DOCX、PPTX、PDF、またはテキストファイルを追加してください。")
     }
 
     private func write(_ bytes: Data, to url: URL) throws {

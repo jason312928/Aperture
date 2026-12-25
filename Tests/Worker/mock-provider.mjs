@@ -23,6 +23,11 @@ export async function fixture() {
     for await (const chunk of request) input.push(chunk)
     const body = JSON.parse(Buffer.concat(input).toString('utf8') || '{}')
     calls.push({ path: url.pathname, body })
+    if (url.pathname.endsWith('/images/generations')) {
+      response.setHeader('Content-Type', 'application/json')
+      response.end(JSON.stringify({ data: [{ b64_json: 'aW1hZ2U=' }] }))
+      return
+    }
     if (url.pathname.endsWith('/responses/input_tokens')) {
       response.setHeader('Content-Type', 'application/json')
       response.end(JSON.stringify({ input_tokens: 42 }))
@@ -41,7 +46,12 @@ export async function fixture() {
       const send = data => response.write('data: ' + JSON.stringify({ ...envelope, ...data }) + '\n\n')
       const text = body.messages.some(message => typeof message.content === 'string' && message.content.includes('[1]'))
         ? 'Mock reply with evidence [1].' : 'Mock reply from ' + body.model + '.'
-      send({ choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })
+      if (body.model === 'mock-reply-file') {
+        const content = ['```aperture-file', '{"name":"1.xlsx","rows":[[1]]}', '```'].join('\n')
+        send({ choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] })
+      } else if (body.model === 'mock-image-chat') {
+        send({ choices: [{ index: 0, delta: { images: [{ image_url: { url: 'data:image/png;base64,aW1hZ2U=' } }] }, finish_reason: null }] })
+      } else send({ choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })
       send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
       if (body.stream_options?.include_usage) {
         send({ choices: [], usage: {

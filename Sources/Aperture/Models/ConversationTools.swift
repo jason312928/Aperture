@@ -80,6 +80,7 @@ struct ChatRequestOptions: Encodable, Sendable {
     var search: WebSearchConnection?
     var continuation: String?
     var priorSources: [WebSource]?
+    var allowsReplyFiles: Bool = true
 }
 
 struct SavedDraft: Codable, Equatable, Sendable {

@@ -1,3 +1,4 @@
+import { binaryFile } from './reply-files.mjs'
 import { chineseText } from './provider-errors.mjs'
 export { contextLimitError, providerError, retryableError } from './provider-errors.mjs'
 
@@ -61,11 +62,26 @@ async function prepareStream(profile, model, messages, signal, includeUsage = fa
     topP: generation?.topP,
     maxOutputTokens: generation?.maxOutputTokens,
     stopSequences: generation?.stopSequences,
-    ...reasoningParameters(profile, model, reasoning),
+    ...(kind === 'google' && /(?:^|-)image(?:-|$)/i.test(model)
+      ? { providerOptions: { google: { responseModalities: ['TEXT', 'IMAGE'] } } }
+      : reasoningParameters(profile, model, reasoning)),
+    includeRawChunks: kind === 'openai-compatible',
     abortSignal: signal,
     maxRetries: 0,
     onError: () => {}
   })
+}
+
+export function reasoningHints(entry, kind) {
+  const parameters = Array.isArray(entry.supported_parameters) ? entry.supported_parameters : []
+  const parameter = parameters.includes('reasoning_effort') ? 'reasoning_effort'
+    : parameters.includes('reasoning') ? 'reasoning' : undefined
+  const support = kind === 'google' ? entry.thinking : entry.reasoning
+  const levels = entry.supported_reasoning_efforts ?? support?.supported_efforts ?? support?.efforts ?? entry.thinkingLevels
+  const efforts = Array.isArray(levels)
+    ? levels.filter(level => typeof level === 'string').slice(0, 32).map(level => level.toLowerCase()) : undefined
+  if (support === false || support?.supported === false) return { enabled: false }
+  if (efforts || parameter || support === true || support?.supported === true) return { enabled: true, efforts, parameter }
 }
 
 function modelCapabilities(entry, kind) {
@@ -135,7 +151,10 @@ export async function listModels(profile, cancellation, text = chineseText) {
       const capabilities = new Set([...(previous?.capabilities ?? []), ...modelCapabilities(entry, kind)])
       const contextWindow = [entry.inputTokenLimit, entry.max_input_tokens, entry.context_length, entry.context_window]
         .find(value => Number.isSafeInteger(value) && value > 0) ?? previous?.contextWindow
-      models.set(id, { id, capabilities: [...capabilities], contextWindow })
+      const hints = reasoningHints(entry, kind) ?? previous?.reasoningHints
+      if (hints?.enabled) capabilities.add('reasoning')
+      if (hints?.enabled === false) capabilities.delete('reasoning')
+      models.set(id, { id, capabilities: [...capabilities], contextWindow, reasoningHints: hints })
     }
 
     if (kind === 'google' && data.nextPageToken) url.searchParams.set('pageToken', data.nextPageToken)
@@ -208,7 +227,19 @@ async function* generationEvents(profile, model, messages, signal, includeUsage,
     return events
   }
 
+  let fileIndex = 0
   for await (const part of result.fullStream) {
+    if (part.type === 'file') yield binaryFile(part.file.mediaType, part.file.base64, ++fileIndex)
+    if (part.type === 'raw') {
+      const images = part.rawValue?.choices?.[0]?.delta?.images
+      if (Array.isArray(images)) for (const image of images) {
+        const url = image?.image_url?.url
+        if (typeof url !== 'string') continue
+        const match = /^data:(image\/[a-z]+);base64,/.exec(url)
+        if (match) yield binaryFile(match[1], url.slice(match[0].length), ++fileIndex)
+        else if (/^https:\/\//.test(url)) yield { type: 'text', value: url }
+      }
+    }
     if (part.type === 'text-delta' && part.text) {
       for (const event of splitTextEvents(part.text)) if (event.value) yield event
     }
@@ -225,7 +256,46 @@ async function* generationEvents(profile, model, messages, signal, includeUsage,
   signal.throwIfAborted()
 }
 
+// Dedicated image models use the Images API, not chat/completions. Never fetch
+// returned URLs on the user's behalf or forward the provider key to a CDN.
+async function* imageEvents(profile, model, messages, signal, text, onResponse) {
+  const last = messages.findLast(message => message.role === 'user')?.content
+  const parts = Array.isArray(last) ? last : [{ type: 'text', text: last }]
+  if (parts.some(p => p.type === 'file')) throw new Error(text('图片模型只接受文字和图片。', 'Image models accept only text and images.', '画像モデルはテキストと画像のみ対応します。'))
+  const prompt = parts.filter(p => p.type === 'text').map(p => p.text).join('\n')
+  const images = parts.filter(p => p.type === 'image')
+  const headers = profile.apiKey ? { Authorization: 'Bearer ' + profile.apiKey } : {}
+  let body
+  if (images.length) {
+    body = new FormData()
+    body.set('model', model)
+    body.set('prompt', prompt)
+    for (const [i, part] of images.entries()) {
+      body.append(images.length > 1 ? 'image[]' : 'image', new Blob([part.image], { type: part.mediaType }), 'image-' + i + '.' + part.mediaType.split('/')[1])
+    }
+  } else {
+    headers['Content-Type'] = 'application/json'
+    body = JSON.stringify({ model, prompt })
+  }
+  const endpoint = images.length ? 'edits' : 'generations'
+  const response = await isolatedFetch(profile.baseURL.replace(/\/$/, '') + '/images/' + endpoint, { method: 'POST', headers, body, signal })
+  onResponse?.(quota(response))
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) throw Object.assign(new Error(result.error?.message || 'Images API HTTP ' + response.status), { statusCode: response.status })
+  let index = 0
+  for (const item of result.data ?? []) {
+    if (item.b64_json) {
+      const type = item.b64_json.startsWith('/9j/') ? 'image/jpeg' : item.b64_json.startsWith('UklGR') ? 'image/webp' : 'image/png'
+      yield binaryFile(type, item.b64_json, ++index)
+    } else if (typeof item.url === 'string' && /^https:\/\//.test(item.url)) yield { type: 'text', value: item.url }
+  }
+}
+
 export async function* streamEvents(profile, model, messages, signal, trackUsage = false, text = chineseText, reasoning, generation, onResponse) {
+  if (trackUsage && ['openai', 'openai-compatible'].includes(profile.kind) && /^gpt-image(?:-|$)/i.test(model)) {
+    yield* imageEvents(profile, model, messages, signal, text, onResponse)
+    return
+  }
   const includeUsage = trackUsage && profile.kind === 'openai-compatible'
   let emitted = false
   try {

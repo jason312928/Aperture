@@ -186,7 +186,7 @@ struct AttachmentPreview: View {
                     switch file.kind {
                     case .image:
                         ZoomImage(files: files, id: file.id, name: file.name, close: close)
-                    case .pdf, .text:
+                    case .pdf, .text, .office:
                         Group {
                             if file.kind == .pdf { PDFPreview(files: files, id: file.id) }
                             else { TextAttachmentPreview(files: files, id: file.id) }
@@ -197,6 +197,22 @@ struct AttachmentPreview: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = file.name
+                    panel.begin { response in
+                        guard response == .OK, let url = panel.url else { return }
+                        do { try files.data(for: file.id).write(to: url, options: .atomic) }
+                        catch { NSAlert(error: error).runModal() }
+                    }
+                } label: {
+                    Image(systemName: "arrow.down.to.line").foregroundStyle(.white)
+                        .frame(width: 36, height: 36).background(.black.opacity(0.75), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help(language.text("另存为…", "Save As…", "別名で保存…"))
+                .accessibilityLabel(language.text("另存为", "Save As", "別名で保存"))
+                .padding(.top, 13).padding(.trailing, 58)
                 Button(action: close) {
                     Icon(.x, size: 17, stroke: 1.6)
                         .foregroundStyle(Color(hex: 0xf2f3f7))
@@ -249,7 +265,7 @@ private struct TextAttachmentPreview: View {
         .task(id: id) {
             do {
                 content = try await Task.detached(priority: .userInitiated) {
-                    try AttachmentFiles.decodeText(files.data(for: id))
+                    try files.contextText(for: files.metadata(for: id))
                 }.value
             } catch { failed = true }
         }

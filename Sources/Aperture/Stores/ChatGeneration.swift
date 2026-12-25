@@ -6,6 +6,7 @@ extension ChatStore {
         var detail: String?
         var record: UsageRecord?
         var contextLimit = false
+        var files: [Attachment] = []
     }
 
     func modelInput(for item: Conversation, end: Int? = nil) async throws -> (messages: [AIMessage], generation: GenerationOptions?) {
@@ -33,7 +34,7 @@ extension ChatStore {
         var attempts = 0
         var result = StreamResult(status: .complete)
         do {
-            let input = try await modelInput(for: history, end: end)
+            var input = try await modelInput(for: history, end: end)
             guard !input.messages.isEmpty else {
                 throw ApertureError("没有可发送的上下文。", "There is no context to send.", "送信できるコンテキストがありません。")
             }
@@ -43,15 +44,21 @@ extension ChatStore {
                 let sources = live.receivedSources
                 let sourceData = sources.isEmpty ? nil : sources
                 let payload = ChatRequestOptions(generation: input.generation, search: sourceData == nil ? search : nil,
-                                                 continuation: partial.isEmpty ? nil : partial, priorSources: sourceData)
+                                                 continuation: partial.isEmpty ? nil : partial, priorSources: sourceData,
+                                                 allowsReplyFiles: purpose == .chat)
                 attempts += 1
                 var overlap = StreamOverlap(previous: partial)
                 do {
+                    var descriptions = [String]()
                     let events = try await streamReply(connection, selection.model, input.messages, reasoning, payload)
                     var eventsSincePause = 0
                     for try await var event in events {
                         if event.type == .text, let value = event.value {
                             event = AIWorker.Event(id: event.id, type: .text, value: overlap.consume(value), models: nil, usage: nil)
+                        }
+                        if event.type == .file, let spec = event.value {
+                            descriptions.append(spec)
+                            continue
                         }
                         live.append(event)
                         if event.type == .done, let remainder = overlap.finish(), !remainder.isEmpty {
@@ -69,7 +76,18 @@ extension ChatStore {
                         live.append(AIWorker.Event(id: live.id, type: .text, value: remainder, models: nil, usage: nil))
                     }
                     try Task.checkCancellation()
+                    if purpose == .chat, !descriptions.isEmpty {
+                        result.files = try await local.saveReplyFiles(descriptions)
+                    }
                     break
+                } catch let error as AIWorker.Failure where error.pdfRejected && attempts == 1 && live.partialText.isEmpty && !Task.isCancelled {
+                    let messages = input.messages
+                    input.messages = try await Self.prepareGeneration {
+                        try AttachmentFiles.pdfTextFallback(messages)
+                    }
+                    notice = AppLanguage.current.text("服务商拒收 PDF，已改发提取的文字，不含图表和版式。",
+                        "PDF rejected. Sending extracted text without graphics or layout.",
+                        "PDF 非対応のため、図やレイアウトを除いたテキストを送信します。")
                 } catch let error as AIWorker.Failure where error.retryable && attempts < 3 && allowReconnect && !Task.isCancelled {
                     if let remainder = overlap.finish(), !remainder.isEmpty {
                         live.append(AIWorker.Event(id: live.id, type: .text, value: remainder, models: nil, usage: nil))
@@ -109,7 +127,7 @@ extension ChatStore {
                     try Task.checkCancellation()
                     estimate += ContextUsage.estimate(message.content) + 4
                     for file in message.attachments ?? [] {
-                        estimate += file.kind == .text ? min(file.size / 4, 130_000) : file.kind == .pdf ? 2400 : 900
+                        estimate += (file.kind == .text || file.kind == .office) ? min(file.size / 4, 130_000) : file.kind == .pdf ? 2400 : 900
                         attachmentBytes += file.size
                     }
                     if estimate > tokenLimit || attachmentBytes > attachmentLimit { break }
@@ -133,7 +151,7 @@ extension ChatStore {
             for message in item.messages[from...index] where message.excludedFromContext != true {
                 try Task.checkCancellation()
                 let attachmentLines = (message.attachments ?? []).map { file in
-                    if file.kind == .text, let text = try? files.contextText(for: file) { return String(text.prefix(2800)) }
+                    if (file.kind == .text || file.kind == .office), let text = try? files.contextText(for: file) { return String(text.prefix(2800)) }
                     return "Attachment: " + file.name
                 }
                 let text = ([message.role.rawValue + ": " + String(message.content.prefix(8000))] + attachmentLines)

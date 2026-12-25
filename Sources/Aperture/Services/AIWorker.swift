@@ -4,6 +4,7 @@ struct AIConnection: Encodable, Sendable {
     let kind: ProviderKind
     let baseURL: String
     let apiKey: String
+    var reasoningHints: ReasoningHints? = nil
 }
 
 struct AIMessage: Encodable, Sendable {
@@ -25,7 +26,7 @@ actor AIWorker {
     enum Operation: String, Encodable { case chat, models, modelSettings, verify, countTokens, cancel }
 
     struct Event: Decodable, Sendable {
-        enum Kind: String, Decodable { case text, reasoning, usage, searching, sources, telemetry, done, error }
+        enum Kind: String, Decodable { case text, file, reasoning, usage, searching, sources, telemetry, done, error }
         let id: String
         let type: Kind
         let value: String?
@@ -37,12 +38,14 @@ actor AIWorker {
         var count: Int? = nil
         var retryable: Bool? = nil
         var contextLimit: Bool? = nil
+        var pdfRejected: Bool? = nil
     }
 
     struct Failure: LocalizedError {
         let detail: String
         var retryable = false
         var contextLimit = false
+        var pdfRejected = false
         var errorDescription: String? { detail }
     }
 
@@ -134,7 +137,7 @@ actor AIWorker {
     }
 
     func modelSettings(_ key: ModelSettingsKey) async throws -> ModelSettings? {
-        let connection = AIConnection(kind: key.kind, baseURL: key.baseURL, apiKey: "")
+        let connection = AIConnection(kind: key.kind, baseURL: key.baseURL, apiKey: "", reasoningHints: key.reasoningHints)
         for try await event in try stream(.modelSettings, profile: connection, model: key.selection.model) {
             if let settings = event.modelSettings { return settings }
         }
@@ -222,7 +225,7 @@ actor AIWorker {
             guard let event = try? JSONDecoder().decode(Event.self, from: pending[start..<newline]),
                   let continuation = requests[event.id] else { continue }
             switch event.type {
-            case .text, .reasoning, .usage, .searching, .sources, .telemetry:
+            case .text, .file, .reasoning, .usage, .searching, .sources, .telemetry:
                 continuation.yield(event)
             case .done:
                 requests.removeValue(forKey: event.id)
@@ -233,7 +236,7 @@ actor AIWorker {
                 let detail = event.value ?? AppLanguage.current.text("请求失败，请检查 API 设置。",
                     "The request failed. Check API Connections.", "リクエストに失敗しました。API 接続を確認してください。")
                 continuation.finish(throwing: Failure(detail: detail, retryable: event.retryable == true,
-                                                      contextLimit: event.contextLimit == true))
+                                                      contextLimit: event.contextLimit == true, pdfRejected: event.pdfRejected == true))
             }
         }
         if start != pending.startIndex { pending.removeSubrange(..<start) }

@@ -35,13 +35,14 @@ actor LocalStore {
         var models: [String]
         var secret: String?
         var modelCapabilities: [String: Set<ModelCapability>]?
+        var modelReasoning: [String: ReasoningHints]?
         var modelContextWindows: [String: Int]?
         var requireTouchID: Bool?
 
         var profile: Profile {
             Profile(id: id, name: name, kind: kind, baseURL: baseURL, models: models,
                     hasKey: !(secret?.isEmpty ?? true), modelCapabilities: modelCapabilities,
-                    modelContextWindows: modelContextWindows, requireTouchID: requireTouchID,
+                    modelReasoning: modelReasoning, modelContextWindows: modelContextWindows, requireTouchID: requireTouchID,
                     hasLegacyBiometricKey: requireTouchID != true && Credentials.holdsBiometricKey(secret))
         }
     }
@@ -472,6 +473,11 @@ actor LocalStore {
         }
     }
 
+    func saveReplyFiles(_ descriptions: [String]) throws -> [Attachment] {
+        _ = try state()
+        return try attachments.saveReplyFiles(descriptions)
+    }
+
     func storeAttachment(_ data: Data, name: String, mediaType: String) throws -> Attachment {
         _ = try state()
         return try attachments.save(data, name: name, mediaType: mediaType)
@@ -481,6 +487,11 @@ actor LocalStore {
         _ = try state()
         let name = url.lastPathComponent
         let (data, mediaType) = try attachments.readSource(url, maxSize: maxSize)
+        if ["heic", "heif", "tiff", "tif"].contains(url.pathExtension.lowercased()) {
+            let png = try AttachmentFiles.png(from: data)
+            guard png.count <= maxSize else { throw ApertureError("转换后的图片太大。", "Converted image is too large.", "変換後の画像が大きすぎます。") }
+            return try attachments.save(png, name: url.deletingPathExtension().lastPathComponent + ".png", mediaType: "image/png")
+        }
         return try attachments.save(data, name: name, mediaType: mediaType)
     }
 
@@ -529,10 +540,12 @@ actor LocalStore {
             reference = draft.clearKey ? nil : created ?? (sameEndpoint ? oldReference : nil)
             let modelIDs = Set(models)
             let capabilities = draft.modelCapabilities.filter { modelIDs.contains($0.key) && !$0.value.isEmpty }
+            let hints = draft.modelReasoning.filter { modelIDs.contains($0.key) }
             let contextWindows = draft.modelContextWindows.filter { modelIDs.contains($0.key) && $0.value > 0 }
             updated = StoredProfile(id: profileID, name: name, kind: draft.kind,
                                     baseURL: baseURL, models: models, secret: reference,
                                     modelCapabilities: capabilities.isEmpty ? nil : capabilities,
+                                    modelReasoning: hints.isEmpty ? nil : hints,
                                     modelContextWindows: contextWindows.isEmpty ? nil : contextWindows,
                                     requireTouchID: draft.requireTouchID ? true : nil)
             if let index { state.profiles[index] = updated } else { state.profiles.append(updated) }
@@ -569,7 +582,8 @@ actor LocalStore {
               profile.models.contains(selection.model) else {
             throw ApertureError("所选模型已失效，请重新选择。", "The selected model is unavailable. Select a model again.", "選択したモデルは利用できません。別のモデルを選択してください。")
         }
-        return AIConnection(kind: profile.kind, baseURL: profile.baseURL, apiKey: try await keyForProfile(profile))
+        return AIConnection(kind: profile.kind, baseURL: profile.baseURL, apiKey: try await keyForProfile(profile),
+                            reasoningHints: profile.profile.hints(for: selection.model))
     }
 
     func migrateLegacyBiometricKey(_ id: String) async throws -> Profile {

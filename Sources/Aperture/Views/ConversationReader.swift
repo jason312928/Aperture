@@ -303,7 +303,7 @@ private struct ConversationScrollView: View {
                                 userRow(message)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                             } else {
-                                AssistantMessage(message: row.message, live: row.live, chat: chat, usageRates: usageRates,
+                                AssistantMessage(message: row.message, live: row.live, chat: chat, usageRates: usageRates, files: attachments, preview: preview,
                                                  retry: row.id == retryID ? retry : nil,
                                                  quote: quote, find: { findOpen = true; findFocused = true },
                                                  segment: chooseRange, segmentStarted: segmentStart != nil,
@@ -481,6 +481,8 @@ private struct AssistantMessage: View {
     let live: LiveReply?
     let chat: ChatStore
     let usageRates: [String: UsageRate]
+    let files: AttachmentFiles
+    let preview: (Attachment) -> Void
     let retry: (() -> Void)?
     let quote: (String) -> Void
     let find: () -> Void
@@ -521,6 +523,10 @@ private struct AssistantMessage: View {
                     .equatable()
                     .foregroundStyle(palette.replyInk)
                     .environment(\.apertureReplyForeground, true)
+            }
+            if let items = message?.attachments, !items.isEmpty {
+                AttachmentCards(items: items.map { .init(id: $0.id, name: $0.name, attachment: $0) },
+                                files: files, preview: preview).padding(.vertical, 6)
             }
             if live?.reconnecting == true {
                 Text(language.text("正在重新连接…", "Reconnecting…", "再接続中…"))

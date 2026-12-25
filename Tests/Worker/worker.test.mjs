@@ -74,6 +74,12 @@ test('worker passes generation settings, search citations, token counts and usag
   assert.equal(transmitted.seed, 73)
   assert.equal(transmitted.max_tokens ?? transmitted.max_completion_tokens, 321)
   assert.equal(transmitted.messages[0].content, 'System instruction')
+  const fileReply = await run({ id: 'workbook', operation: 'chat', model: 'mock-reply-file',
+    messages: [{ role: 'user', content: '给我生成一个第一行只有一个1的excel' }] })
+  assert.equal(fileReply.at(-1).type, 'done', JSON.stringify(fileReply))
+  assert.deepEqual(JSON.parse(fileReply.find(e => e.type === 'file').value), { name: '1.xlsx', rows: [[1]] })
+  assert.equal(fileReply.some(e => e.type === 'text'), false)
+  assert.match(local.calls.at(-1).body.messages[0].content, /aperture-file/)
   const image = Buffer.from([0, 10, 255, 13, 65])
   const pdf = Buffer.from('%PDF-1.4\nFixture')
   const binaryMessages = [{ role: 'user', parts: [

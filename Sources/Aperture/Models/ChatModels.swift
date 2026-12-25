@@ -35,9 +35,14 @@ struct Profile: Codable, Identifiable, Equatable, Sendable {
     var models: [String]
     var hasKey: Bool
     var modelCapabilities: [String: Set<ModelCapability>]? = nil
+    var modelReasoning: [String: ReasoningHints]? = nil
     var modelContextWindows: [String: Int]? = nil
     var requireTouchID: Bool? = nil
     var hasLegacyBiometricKey: Bool? = nil
+
+    func hints(for model: String) -> ReasoningHints? {
+        modelReasoning?[model] ?? (modelCapabilities?[model]?.contains(.reasoning) == true ? ReasoningHints(enabled: true) : nil)
+    }
 }
 
 struct ProfileDraft: Equatable, Sendable {
@@ -49,6 +54,7 @@ struct ProfileDraft: Equatable, Sendable {
     var name = "自定义连接"
     var models: [String] = []
     var modelCapabilities: [String: Set<ModelCapability>] = [:]
+    var modelReasoning: [String: ReasoningHints] = [:]
     var modelContextWindows: [String: Int] = [:]
     var requireTouchID = false
 }
@@ -81,7 +87,7 @@ struct Selection: Codable, Equatable, Hashable, Sendable {
 }
 
 struct Attachment: Codable, Identifiable, Equatable, Sendable {
-    enum Kind: String, Codable, Sendable { case image, pdf, text }
+    enum Kind: String, Codable, Sendable { case image, pdf, text, office }
 
     let id: String
     let name: String

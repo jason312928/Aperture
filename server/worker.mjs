@@ -1,3 +1,4 @@
+import { fileOptions, replyFiles } from './reply-files.mjs'
 import { once } from 'node:events'
 import { Console } from 'node:console'
 import { contextLimitError, providerError, retryableError } from './provider-errors.mjs'
@@ -86,13 +87,16 @@ async function run({ id, operation, profile, model, messages, language, reasonin
     }
     const { streamEvents } = await import('./providers.mjs')
     signal.throwIfAborted()
-    let hasText = false
-    for await (const event of streamEvents(profile, model, history, signal, !verifying, text, reasoning, options?.generation, details => { telemetry = details })) {
-      if (event.type === 'text' && event.value.trim()) hasText = true
-      if (verifying && hasText) break
+    let hasOutput = false
+    const generation = verifying || options?.allowsReplyFiles === false ? options?.generation : fileOptions(history, options?.generation)
+    const events = streamEvents(profile, model, history, signal, !verifying, text, reasoning, generation, details => { telemetry = details })
+    for await (const event of replyFiles(events)) {
+      if (event.type === 'file') hasOutput = true
+      if (event.type === 'text' && event.value.trim()) hasOutput = true
+      if (verifying && hasOutput) break
       if (!verifying) await send(id, event.type, { value: event.value, usage: event.usage })
     }
-    if (!hasText) throw new Error(verifying
+    if (!hasOutput) throw new Error(verifying
       ? text('模型已连接，但没有返回文本。请检查模型 ID。', 'Connected, but the model returned no text. Check the model ID.', '接続できましたが、モデルからテキストが返されませんでした。モデル ID を確認してください。')
       : text('模型没有返回文本。请检查模型 ID，或重试。', 'The model returned no text. Check the model ID or try again.', 'モデルからテキストが返されませんでした。モデル ID を確認するか、もう一度お試しください。'))
     if (telemetry && !verifying) await send(id, 'telemetry', { telemetry })
@@ -107,7 +111,10 @@ async function run({ id, operation, profile, model, messages, language, reasonin
       detail = `${prefix} ${detail}`.slice(0, 450)
     }
     if (telemetry) await send(id, 'telemetry', { telemetry })
-    await send(id, 'error', { value: detail, retryable: retryableError(error), contextLimit: contextLimitError(error) })
+    const pdfRejected = [400, 415, 422].includes(error?.statusCode) &&
+      messages?.some(m => m.parts?.some(p => p.mediaType === 'application/pdf')) &&
+      /(?:pdf|file_data|file part|file input|input_file|type.?[ :=]+["']?file)/i.test(String(error.responseBody ?? error.message).slice(0, 4000))
+    await send(id, 'error', { value: detail, pdfRejected, retryable: retryableError(error), contextLimit: contextLimitError(error) })
   } finally {
     controller.abort()
     jobs.delete(id)
